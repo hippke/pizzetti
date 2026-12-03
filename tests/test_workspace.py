@@ -141,7 +141,8 @@ def test_gp_workspace_kernels_are_identical(k):
 
 def test_gp_workspace_follows_a_replaced_step_table():
     """A model whose GP step table is replaced after its first evaluation gets a new workspace (the kernels do not
-    check sizes: the old transition table would be written past its end)."""
+    check sizes: the old transition table would be written past its end). Equal to the row-by-row filter up to rounding
+    (the workspace path interleaves the Kalman gain recursions of a chunk of rows since 0.6.6: |d ln L| ~ 1e-11 here)."""
     from pizzetti import _gp
     m = gp_model(1)
     X = rows(m, 20)
@@ -150,7 +151,8 @@ def test_gp_workspace_follows_a_replaced_step_table():
     P, lj = m._canonical_internal(X)
     E, ok = m._gp_rows(X)
     base = (m.gp_idx, m.gp_steps, m.tt, m.k, m.wts, m.y, m.gp_var0, m.tol, _A_HALF, _series._GTAB)
-    np.testing.assert_array_equal(m.log_prob_internal(X), _gp.loglike_batch(P, lj, E, ok, m.lo, m.hi, *base, np.zeros(0)))
+    np.testing.assert_allclose(m.log_prob_internal(X), _gp.loglike_batch(P, lj, E, ok, m.lo, m.hi, *base, np.zeros(0)),
+                               rtol=1e-12, atol=0)
 
 
 @pytest.mark.parametrize("ecc", [0.5, 0.7, 0.9])
