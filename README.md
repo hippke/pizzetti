@@ -2,9 +2,6 @@
 
 # pizzetti
 
-[![Python](https://github.com/hippke/pizzetti/actions/workflows/python.yml/badge.svg)](https://github.com/hippke/pizzetti/actions/workflows/python.yml)
-[![Julia](https://github.com/hippke/pizzetti/actions/workflows/julia.yml/badge.svg)](https://github.com/hippke/pizzetti/actions/workflows/julia.yml)
-[![Examples](https://github.com/hippke/pizzetti/actions/workflows/examples.yml/badge.svg)](https://github.com/hippke/pizzetti/actions/workflows/examples.yml)
 [![Docs](https://img.shields.io/badge/docs-docs%2F-blue.svg)](docs/)
 [![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](LICENSE)
 
@@ -102,6 +99,9 @@ The interior series is the two-dimensional form of the mean-value expansion of *
 ## Contributing
 
 All my repositories embrace collaboration between humans and AI. Contributions are welcome, whether they are written by you, by an AI assistant, or by both together, and they will be handled promptly. Please open an [issue](https://github.com/hippke/pizzetti/issues) or a pull request.
+
+There is no CI service: `scripts/check.sh` runs the test suites (Python 3.10 and 3.13, Julia 1.10 and the current
+release) and executes the tutorials locally before each release.
 
 ## Citing
 

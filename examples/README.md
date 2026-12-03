@@ -109,7 +109,7 @@ Paths through the tutorials: **batman users** 02 → 04 → 06; **fitting** 01 �
   interoperability, and the limb integral in Bartky's variable step by step).
 - [`../validation`](../validation): independent numerical checks of the theorems.
 
-All notebooks are executed in CI in a fast smoke mode (`PIZZETTI_SMOKE=1` shortens MCMC chains and
+All notebooks are executed before each release (`scripts/check.sh examples`) in a fast smoke mode (`PIZZETTI_SMOKE=1` shortens MCMC chains and
 benchmarks):
 
 ```bash
