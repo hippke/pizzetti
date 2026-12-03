@@ -1,5 +1,24 @@
 # Changelog
 
+## Unreleased
+
+- New opt-in first stage for importance sampling: `fit(proposal="windows")` (also `profile_is(proposal="windows")`)
+  replaces the profile grid along b by Gaussian windows (E. Agol's "umbrella-reloaded" idea, used as a proposal;
+  `_windows.py`). A flat prior in b is a sum of Gaussians G_k(b) of width s at spacing s, so the posterior is a sum of
+  window posteriors p(x) G_k(b), each close to Gaussian when s is small. A chain of Laplace fits (width = spacing =
+  min(Laplace sd of b, 0.02); gradient-only Newton steps with the Hessian carried by BFGS updates and a full stencil
+  every third window) gives one Student-t component per window, weighted by Z_k h_k / s_k, with mixture importance
+  weights (unbiased for any widths). Components have two-piece widths along T14 (long upper tails of short transits).
+  The mixture is drawn from one Sobol sequence whose first coordinate's residual within the chosen component drives b,
+  so the draws keep the QMC structure (a fixed number of draws per window doubled the replicate MC error). A chain that
+  ends at a cliff inside the grazing zone does not count as closed, so the strata follow (LHS 1140 b had a grazing mode
+  beyond a valley). Stage 2, the defensive component, the top-ups, the strata and the rescue are unchanged. Paper
+  benchmark, 100 light curves x 18 seeds, host2: expected cost 0.893 [0.860, 0.926] of the profile (16-84 % bootstrap
+  over light curves), green time 1.96 -> 1.73 min, wall time of 900 fits on 8 pinned cores 30.9 -> 27.0 min; largest
+  deviation from the reference posteriors 0.42 sd (profile 0.55), no failed run (profile 1). Single light curves range
+  from 0.23x (pi Men c) to 1.79x (WASP-85 b), where the window stage goes to the strata more often. The default stays
+  `proposal="profile"`, whose results are unchanged (bit for bit on the benchmark, 300 runs).
+
 ## 0.6.6
 
 - Faster likelihood with `gp=` and sampled GP parameters (`_gp.loglike_batch_ws`, `loglike_batch_par`): the rows of a

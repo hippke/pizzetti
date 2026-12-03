@@ -553,7 +553,7 @@ def profile_is(logp_batch, theta0, scale, prof=4, n=4000, nu=5.0, inflate=1.1, r
                nelder_mead=False, b_temper=1.0, b_uniform=0.0, robust_cond=True, h_sd=0.2,
                mix_stage=True, khat_ok=0.5, h_ref="prev", refine_tol=0.25, max_refine=10,
                lazy_refine=True, khat_refine=0.7, logp_target=None, carry_cov=None, max_carry=3,
-               defensive=0.1, clip_map=False, stop_incomplete=None):
+               defensive=0.1, clip_map=False, stop_incomplete=None, proposal="profile", skew_coord=None):
     """Importance sampling with a proposal built along one parameter (index ``prof``):
 
     * profile: for b on an adaptive grid around the MAP (step ``step_sd`` x the
@@ -602,12 +602,18 @@ def profile_is(logp_batch, theta0, scale, prof=4, n=4000, nu=5.0, inflate=1.1, r
     tested worse: the grid can stop early, Kepler-1 LC).
     """
     rng = np.random.default_rng() if rng is None else rng
+    if proposal not in ("profile", "windows"):
+        raise ValueError('proposal must be "profile" or "windows"')
     if carry_cov is None:                    # default off; PIZZETTI_CARRY_COV=1 for experiments
         carry_cov = os.environ.get("PIZZETTI_CARRY_COV", "0") == "1"
     scale = np.asarray(scale, float)
     d = len(theta0)
     rest = [i for i in range(d) if i != prof]
-    theta_map, lp_map, nev = find_map(logp_batch, theta0, scale, nelder_mead=nelder_mead)
+    if proposal == "windows":
+        from ._windows import find_map_loose     # the window chain's Newton steps correct the rest
+        theta_map, lp_map, nev = find_map_loose(logp_batch, theta0, scale)
+    else:
+        theta_map, lp_map, nev = find_map(logp_batch, theta0, scale, nelder_mead=nelder_mead)
     if clip_map:
         v = theta_map[prof]
         if lo_wall is not None:
@@ -729,65 +735,86 @@ def profile_is(logp_batch, theta0, scale, prof=4, n=4000, nu=5.0, inflate=1.1, r
     sd_b = 1.0 / np.sqrt(-c2) if (np.isfinite(c2) and c2 < 0) else scale[prof]
     sd_b = min(sd_b, 3.0 * scale[prof])
 
-    grid = {}
-    f0 = cond_fit(theta_map[prof], theta_map[rest])
-    if f0 is None:                       # conditional Hessian not positive definite at the MAP
-        return dict(theta=np.atleast_2d(theta_map), w=np.ones(1), logw=np.zeros(1), log_int=np.nan, log_int_err=np.nan,
-                    khat=np.inf, ess=0.0, n_eval=int(nev), theta_map=theta_map,
-                    grid_b=np.array([theta_map[prof]]), grid_logdens=np.zeros(1), stage=0,
-                    n_grid=0, complete=False, n_eval_map=int(nev_map), n_refine=0,
-                    grid_lpmax=np.zeros(1), grid_logdet=np.zeros(1))
-    nev += f0[4]
-    sd_ref[0] = np.sqrt(np.clip(np.diag(f0[2]), 1e-300, None))
-    grid[theta_map[prof]] = f0
-    lref = f0[1] + 0.5 * f0[3]
-    for direction in (-1, 1):
-        bv, x0 = theta_map[prof], f0[0]
-        cov_prev, b_prev, x_prev = f0[2], None, None
-        step = step_sd * sd_b
-        tries = 0
-        carried = 0                          # consecutive grid points with a borrowed covariance
-        for _ in range(max_grid // 2):
-            if lo_wall is not None and direction < 0 and bv <= lo_wall:
-                break
-            if hi_wall is not None and direction > 0 and bv >= hi_wall:
-                break
-            bn = bv + direction * step
-            hit_wall = False
-            if lo_wall is not None and bn <= lo_wall:
-                bn, hit_wall = lo_wall, True
-            if hi_wall is not None and bn >= hi_wall:
-                bn, hit_wall = hi_wall, True
-            # linear predictor of the conditional optimum from the last two grid points
-            xg = x0 if b_prev is None else x0 + (x0 - x_prev) * (bn - bv) / (bv - b_prev)
-            f = cond_fit(bn, xg, cov_prev)
-            if f is None and b_prev is not None:
-                f = cond_fit(bn, x0, cov_prev)
-            if f is not None and f[5]:
-                carried += 1
-                if carried > max_carry:      # a long stretch without a usable curvature: stop
-                    f = None
-            elif f is not None:
-                carried = 0
-            if f is None:                    # e.g. outside the prior: halve the step, retry
-                step *= 0.5
-                tries += 1
-                if tries > 6:
+    win = None
+    if proposal == "windows":
+        # Gaussian windows along b (_windows.py): a mixture proposal instead of the profile grid
+        from . import _windows as WN
+        fold = bool(lo_wall is not None and 0.0 <= lo_wall <= 1e-6)    # b -> |b| at a wall at 0 (fit()'s first stage)
+
+        def lp_ext(X):
+            if not fold:
+                return logp_batch(X)
+            Y = np.array(X, float)
+            Y[:, prof] = np.abs(Y[:, prof])
+            return logp_batch(Y)
+        ws, sig_w, w_lo_ok, w_hi_ok, nw = WN.window_chain(lp_ext, theta_map, sd_b, prof, scale, fold, lo_wall, hi_wall,
+                                                          skew_coord=skew_coord)
+        nev += nw
+        if ws:                                   # else (no window at the maximum): the profile grid
+            win = dict(ws=ws, sig=sig_w, lo_ok=w_lo_ok, hi_ok=w_hi_ok,
+                       mix=WN.Mixture(ws, prof, nu, fold, skew_coord=skew_coord))
+            grid = {float(w_["c"]): (w_["mu"], w_["logz"], w_["cov"], 0.0, 0, False) for w_ in ws}
+            lref = max(w_["logz"] for w_ in ws)
+    if win is None:
+        grid = {}
+        f0 = cond_fit(theta_map[prof], theta_map[rest])
+        if f0 is None:                       # conditional Hessian not positive definite at the MAP
+            return dict(theta=np.atleast_2d(theta_map), w=np.ones(1), logw=np.zeros(1), log_int=np.nan, log_int_err=np.nan,
+                        khat=np.inf, ess=0.0, n_eval=int(nev), theta_map=theta_map,
+                        grid_b=np.array([theta_map[prof]]), grid_logdens=np.zeros(1), stage=0,
+                        n_grid=0, complete=False, n_eval_map=int(nev_map), n_refine=0,
+                        grid_lpmax=np.zeros(1), grid_logdet=np.zeros(1))
+        nev += f0[4]
+        sd_ref[0] = np.sqrt(np.clip(np.diag(f0[2]), 1e-300, None))
+        grid[theta_map[prof]] = f0
+        lref = f0[1] + 0.5 * f0[3]
+        for direction in (-1, 1):
+            bv, x0 = theta_map[prof], f0[0]
+            cov_prev, b_prev, x_prev = f0[2], None, None
+            step = step_sd * sd_b
+            tries = 0
+            carried = 0                          # consecutive grid points with a borrowed covariance
+            for _ in range(max_grid // 2):
+                if lo_wall is not None and direction < 0 and bv <= lo_wall:
                     break
-                continue
-            step *= 1.3                      # geometric growth: reach long tails / walls
-            nev += f[4]
-            grid[bn] = f
-            b_prev, x_prev = bv, x0
-            bv, x0, cov_prev = bn, f[0], f[2]
-            if hit_wall or (f[1] + 0.5 * f[3] - lref) < -drop:
-                break
-    if len(grid) < 2:                    # no step away from the MAP succeeded: no proposal in b
-        return dict(theta=np.atleast_2d(theta_map), w=np.ones(1), logw=np.zeros(1), log_int=np.nan, log_int_err=np.nan,
-                    khat=np.inf, ess=0.0, n_eval=int(nev), theta_map=theta_map,
-                    grid_b=np.array([theta_map[prof]]), grid_logdens=np.zeros(1), stage=0,
-                    n_grid=1, complete=False, n_eval_map=int(nev_map), n_refine=0,
-                    grid_lpmax=np.array([f0[1]]), grid_logdet=np.array([f0[3]]))
+                if hi_wall is not None and direction > 0 and bv >= hi_wall:
+                    break
+                bn = bv + direction * step
+                hit_wall = False
+                if lo_wall is not None and bn <= lo_wall:
+                    bn, hit_wall = lo_wall, True
+                if hi_wall is not None and bn >= hi_wall:
+                    bn, hit_wall = hi_wall, True
+                # linear predictor of the conditional optimum from the last two grid points
+                xg = x0 if b_prev is None else x0 + (x0 - x_prev) * (bn - bv) / (bv - b_prev)
+                f = cond_fit(bn, xg, cov_prev)
+                if f is None and b_prev is not None:
+                    f = cond_fit(bn, x0, cov_prev)
+                if f is not None and f[5]:
+                    carried += 1
+                    if carried > max_carry:      # a long stretch without a usable curvature: stop
+                        f = None
+                elif f is not None:
+                    carried = 0
+                if f is None:                    # e.g. outside the prior: halve the step, retry
+                    step *= 0.5
+                    tries += 1
+                    if tries > 6:
+                        break
+                    continue
+                step *= 1.3                      # geometric growth: reach long tails / walls
+                nev += f[4]
+                grid[bn] = f
+                b_prev, x_prev = bv, x0
+                bv, x0, cov_prev = bn, f[0], f[2]
+                if hit_wall or (f[1] + 0.5 * f[3] - lref) < -drop:
+                    break
+        if len(grid) < 2:                    # no step away from the MAP succeeded: no proposal in b
+            return dict(theta=np.atleast_2d(theta_map), w=np.ones(1), logw=np.zeros(1), log_int=np.nan, log_int_err=np.nan,
+                        khat=np.inf, ess=0.0, n_eval=int(nev), theta_map=theta_map,
+                        grid_b=np.array([theta_map[prof]]), grid_logdens=np.zeros(1), stage=0,
+                        n_grid=1, complete=False, n_eval_map=int(nev_map), n_refine=0,
+                        grid_lpmax=np.array([f0[1]]), grid_logdet=np.array([f0[3]]))
 
     def refine():
         """Insert midpoints where the linear interpolation of mu(b) between grid
@@ -821,6 +848,8 @@ def profile_is(logp_batch, theta0, scale, prof=4, n=4000, nu=5.0, inflate=1.1, r
     def build():
         """Proposal from the current grid; stage-1 draws and PSIS weights."""
         nonlocal nev
+        if win is not None:
+            return build_windows()
         bs = np.array(sorted(grid))
         lb_all = {b: grid[b][1] + 0.5 * grid[b][3] for b in bs}
         end_lo_ok = (lo_wall is not None and bs[0] <= lo_wall) or (lb_all[bs[0]] - lref < -drop)
@@ -926,6 +955,47 @@ def profile_is(logp_batch, theta0, scale, prof=4, n=4000, nu=5.0, inflate=1.1, r
         lw, khat = psis(lp - lq)
         return (bs, lb, end_lo_ok, end_hi_ok, q_prof_sample, q_prof_logpdf, evaluate, X, lp, lq, lw, khat, lab)
 
+    def evaluate_t(X):
+        f = logp_batch if logp_target is None else logp_target
+        return np.concatenate([f(X[i:i + batch]) for i in range(0, len(X), batch)])
+
+    def build_windows():
+        """build() for the window mixture: the same outputs, the profile grid replaced by the windows."""
+        nonlocal nev
+        mix = win["mix"]
+        bs = np.array(sorted(grid))
+        lb = np.array([grid[b][1] for b in bs]) - 0.5 * d * np.log(2 * np.pi)
+
+        def q_sample(m):
+            if _MC["qmc"]:                       # one Sobol sequence over the mixture (Mixture.sample_u)
+                U, lab = _sobol(rng, m, d + 1)
+                return mix.sample_u(U), lab
+            return mix.sample(rng, m), _rep_labels(m)
+        q_logpdf = mix.logpdf
+        lo_ok, hi_ok = win["lo_ok"], win["hi_ok"]
+        if win["ws"][-1]["cliff"] and stop_incomplete is not None and stop_incomplete["when"](bs, theta_map):
+            # grazing guard: a chain that ends inside the grazing zone with mass at its end may have stopped at a valley
+            # before a grazing mode (LHS 1140 b). As a profile that reaches the boundary, it does not count as closed,
+            # so fit() goes on to the strata.
+            hi_ok = False
+        if stop_incomplete is not None and not stop_state["done"]:
+            stop_state["done"] = True
+            if not (lo_ok and hi_ok) and stop_incomplete["when"](bs, theta_map):
+                m_ = int(stop_incomplete["n"])
+                X1, lab1 = q_sample(m_)
+                lp1 = evaluate_t(X1)
+                nev += m_
+                lq1 = q_logpdf(X1)
+                lw1, k1 = psis(lp1 - lq1)
+                stop_state["draws"] = (X1, lp1, lq1, lw1, k1, lab1, bs, lb, lo_ok, hi_ok)
+                return None
+        X, lab = q_sample(n)
+        lp = evaluate_t(X)
+        nev += n
+        lq = q_logpdf(X)
+        lw, khat = psis(lp - lq)
+        return (bs, lb, lo_ok, hi_ok, q_sample, q_logpdf, evaluate_t, X, lp, lq, lw, khat, lab)
+
     def stages(out):
         """Stage 1 (draws from the profile proposal) and, if k-hat >= khat_ok, stage 2."""
         nonlocal nev
@@ -1027,7 +1097,7 @@ def profile_is(logp_batch, theta0, scale, prof=4, n=4000, nu=5.0, inflate=1.1, r
         return dict(theta=state["X"], w=w_, logw=lw_, khat=float(k_), ess=float(1.0 / np.sum(w_ ** 2)), rep=state["lab"],
                     mc_err=mc_error(state["X"], w_, state["lab"]), log_int=li, log_int_err=lie)
 
-    can_refine = refine_tol is not None and len(grid) > 1
+    can_refine = refine_tol is not None and len(grid) > 1 and win is None
     n_ref = refine() if (can_refine and not lazy_refine) else 0
     first = build()
     if first is None:                            # stop_incomplete: the few draws of an incomplete profile, flagged

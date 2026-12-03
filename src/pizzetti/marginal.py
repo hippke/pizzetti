@@ -1368,7 +1368,7 @@ class MarginalTransitModel:
 
     def profile_is(self, n=4000, rng=None, x0=None, retry=True, flat_proposal=True, last_resort=True,
                    ess_min=0.25, rescue=True, rescue_iters=30, khat_ok=0.5, max_evals=None, max_time=None,
-                   evidence=True, stratify=True):
+                   evidence=True, stratify=True, proposal="profile"):
         """Profile importance sampling along b (``_sampling.profile_is``) in internal coordinates.
 
         The walls of the b profile are b = 0 (the likelihood depends on b^2) or the bounds on b,
@@ -1439,6 +1439,11 @@ class MarginalTransitModel:
         it, or a mass far below the draws of the first profile. A posterior with a complete first profile that does not reach a grazing geometry tries
         ``flat_proposal`` first (a cut-off by the cone, not by the geometry). ``stratify=False`` skips all this.
 
+        ``proposal="windows"``: the first attempt uses Gaussian windows along b instead of the profile grid
+        (``_sampling.profile_is``, ``_windows.py``), with two-piece widths along T14; the attempts after it are as
+        above. A chain that ends at a cliff inside the grazing zone does not count as closed, as for a profile that
+        reaches the boundary, so the strata follow.
+
         Evidence: ``log_int``, ``log_int_err``: ln of the integral of exp(``log_prob_internal``) over the
         free parameters, from the raw importance weights of the returned draws, and its sd (any law or
         prior). ``lnz``, ``lnz_err`` (``evidence``, default True): the ln evidence with every constant, for
@@ -1456,7 +1461,7 @@ class MarginalTransitModel:
             from ._sampling import mc_options
             with mc_options(defer=True):
                 res = self._profile_is(n, rng, x0, retry, flat_proposal, last_resort, ess_min, rescue,
-                                       rescue_iters, khat_ok, budget, stratify)
+                                       rescue_iters, khat_ok, budget, stratify, proposal)
             self._last_topup = res.pop("topup_to", None)      # fit(): the ESS floor after the LD step
             if evidence:
                 res.update(self._lnz_from_draws(res))
@@ -1678,7 +1683,7 @@ class MarginalTransitModel:
         return dict(theta=T.to_x(U)[0], logw=logw, w=w)
 
     def _profile_is(self, n, rng, x0, retry, flat_proposal, last_resort, ess_min, rescue, rescue_iters,
-                    khat_ok, budget, stratify):
+                    khat_ok, budget, stratify, proposal="profile"):
         from ._sampling import _MC, _cat_labels, mc_error, pmc_refine, profile_is
         rng = np.random.default_rng() if rng is None else rng
         x0 = self._start_internal() if x0 is None else np.asarray(x0, float)
@@ -1727,8 +1732,9 @@ class MarginalTransitModel:
                 return bool(lo_b <= 0.0 and hi_b * g >= 1.0 + self.hi[2] and np.max(bs) * g + tmap[jr_s] > 1.0)
             stop = dict(n=512, when=grazing_grid)
         try:
+            skew = self.free.index("a") if (proposal == "windows" and self.t14) else None    # T14: two-piece widths
             res = profile_is(self.log_prob_internal, x0, self._default_scales(x0), prof=jb, robust_cond=self._robust_cond, n=n, rng=rng,
-                             stop_incomplete=stop, **walls)
+                             stop_incomplete=stop, proposal=proposal, skew_coord=skew, **walls)
         except _BudgetExceeded:
             raise RuntimeError(f"profile_is: budget spent ({budget.used} evaluations, max_evals={budget.max_evals}, "
                                f"max_time={budget.max_time} s) before the first proposal was complete") from None
@@ -2127,7 +2133,7 @@ class MarginalTransitModel:
 
     def fit(self, method="auto", n=2048, nwalkers=32, max_steps=100_000, ntau=50, seed=None,
             ld="q", progress=False, max_evals=None, max_time=None, stratify=True, qmc=True, mc_reps=None,
-            mc_tol=0.03, mc_max_factor=4.0, min_ess=4000):
+            mc_tol=0.03, mc_max_factor=4.0, min_ess=4000, proposal="profile"):
         """Posterior samples in one call.
 
         Importance sampling (method "is", or "auto" with b free) draws ``n`` points per stage, then adds draws from its
@@ -2159,12 +2165,21 @@ class MarginalTransitModel:
         ``diagnostics["lnz"]``, ``"lnz_err"``, ``"lnz_note"``, ``"log_int"``, ``"log_int_err"`` (``profile_is``);
         "emcee": vectorised emcee until convergence (N > ntau * tau, tau stable to 1 %);
         "auto": "is" if b is free, else "emcee". Returns a ``FitResult``.
+
+        ``proposal="windows"`` (opt-in, new in 0.7.0): the first importance-sampling stage uses Gaussian windows along b
+        (E. Agol's "umbrella-reloaded" idea as a mixture proposal) instead of the profile grid; everything after it is
+        unchanged. On the paper's 100 benchmark light curves (18 seeds) it cost 0.89x the evaluations of the profile
+        (wall time 0.87x) at the same accuracy against the reference posteriors; single light curves range from 0.2x
+        to 1.8x. Default "profile".
         """
+        if proposal not in ("profile", "windows"):
+            raise ValueError('proposal must be "profile" or "windows"')
+
         def run(seed_):
             self._ne_cache = [] if (self.fast and not self.has_ldp) else None
             try:
                 return self._fit(method, n, nwalkers, max_steps, ntau, seed_, ld, progress, max_evals, max_time,
-                                 stratify, qmc, mc_reps, mc_tol, mc_max_factor, min_ess)
+                                 stratify, qmc, mc_reps, mc_tol, mc_max_factor, min_ess, proposal)
             finally:
                 self._ne_cache = None
 
@@ -2207,7 +2222,7 @@ class MarginalTransitModel:
         return r2
 
     def _fit(self, method, n, nwalkers, max_steps, ntau, seed, ld, progress, max_evals, max_time, stratify, qmc,
-             mc_reps, mc_tol, mc_max_factor, min_ess):
+             mc_reps, mc_tol, mc_max_factor, min_ess, proposal="profile"):
         from ._sampling import hessian, reset_walkers, stuck_walkers
         from ._sampling import mc_error, mc_options
         rng = np.random.default_rng(seed)
@@ -2226,7 +2241,7 @@ class MarginalTransitModel:
         if method in ("is", "auto") and "b" in self.free:
             with mc_options(**mc):
                 res = self.profile_is(n=n, rng=rng, x0=x0, max_evals=max_evals, max_time=max_time, evidence=False,
-                                      stratify=stratify)
+                                      stratify=stratify, proposal=proposal)
             rep = res.get("rep")
             if rep is not None and len(rep) != len(res["theta"]):
                 rep = None
@@ -2238,7 +2253,7 @@ class MarginalTransitModel:
                         stratified=res.get("stratified"), strata=res.get("strata"), strata_note=res.get("strata_note"),
                         grazing_mass=(res["strata"]["grazing"]["mass"] if "grazing" in res.get("strata", {}) else None),
                         rescue=res["rescue"], rescue_iters=len(res.get("pmc") or []) if res["rescue"] else 0,
-                        budget_exceeded=bool(res.get("budget_exceeded")))
+                        budget_exceeded=bool(res.get("budget_exceeded")), proposal=proposal)
             # no fallback to MCMC: the importance draws are returned in any case, with a warning if
             # their diagnostics fail (method="emcee" runs the sampler)
             Xw, w = self.to_physical(res["theta"]), res["w"]

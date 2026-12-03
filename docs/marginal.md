@@ -131,6 +131,14 @@ other laws), `lnz` is nan and `lnz_note` says why; `log_int` is still the integr
 if `is_ok`: `lnz_err` is a Monte Carlo error and cannot see a mode that no draw reached. On a grazing branch that reaches the
 `rp` bound, the evidence depends on that bound.
 
+**Gaussian windows (opt-in).** `fit(proposal="windows")` builds the first proposal from Gaussian windows along b
+instead of the profile grid (step 1-2 above). A flat prior in b is a sum of narrow Gaussians, so the posterior is a sum
+of window posteriors, each close to Gaussian. A Laplace fit of each gives one Student-t component of a mixture, and the
+importance weights use the whole mixture density, so they are unbiased whatever the window widths. Everything after the
+first draws is as above. On the paper's 100 benchmark light curves it needs 0.89 times the likelihood evaluations of the
+profile (wall time 0.87 times) at the same accuracy, with a wide spread between light curves (0.2 to 1.8 times). The
+log evidence agrees with the profile's (median difference 0.0002).
+
 **Eccentricity from a stellar density.** A transit hardly depends on e and ω once its duration and centre are fixed, so a
 fit of a circular orbit serves any orbit: the density it implies is then wrong by a factor g³, g = (1 + e sin ω)/√(1 − e²),
 which is the photoeccentric effect (Dawson & Johnson 2012). `fit().reweight_density(rho=(1.41, 0.14))` turns that around, with no new
