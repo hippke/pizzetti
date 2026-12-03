@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.7.0
 
 - New opt-in first stage for importance sampling: `fit(proposal="windows")` (also `profile_is(proposal="windows")`)
   replaces the profile grid along b by Gaussian windows (E. Agol's "umbrella-reloaded" idea, used as a proposal;
