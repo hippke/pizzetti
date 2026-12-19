@@ -9,9 +9,33 @@ license: GPL-3.0-or-later
 repository-code: "https://github.com/hippke/pizzetti"
 preferred-citation:
   type: article
-  title: "A Fast Elementary Series to Calculate Limb-darkened Transit Flux"
+  title: "A fast elementary series to compute power-law limb-darkened transiting exoplanet light curves"
   authors:
     - family-names: "Hippke"
       given-names: "Michael"
+    - family-names: "Agol"
+      given-names: "Eric"
+    - family-names: "Heller"
+      given-names: "René"
   year: 2026
-  journal: "in preparation"
+  journal: "arXiv e-prints"
+  identifiers:
+    - type: other
+      value: "arXiv:2612.20264"
+  url: "https://arxiv.org/abs/2612.20264"
+references:
+  - type: article
+    title: "Rapid computation of exoplanet transit posteriors by analytic marginalisation of limb darkening and importance sampling"
+    authors:
+      - family-names: "Hippke"
+        given-names: "Michael"
+      - family-names: "Agol"
+        given-names: "Eric"
+      - family-names: "Heller"
+        given-names: "René"
+    year: 2026
+    journal: "arXiv e-prints"
+    identifiers:
+      - type: other
+        value: "arXiv:2612.22018"
+    url: "https://arxiv.org/abs/2612.22018"
