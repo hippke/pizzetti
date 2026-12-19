@@ -4,6 +4,8 @@
 
 [![Docs](https://img.shields.io/badge/docs-docs%2F-blue.svg)](docs/)
 [![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](LICENSE)
+[![arXiv](https://img.shields.io/badge/arXiv-2612.20264-blue.svg)](https://arxiv.org/abs/2612.20264)
+[![arXiv](https://img.shields.io/badge/arXiv-2612.22018-blue.svg)](https://arxiv.org/abs/2612.22018)
 
 **Fast limb-darkened transit light curves, with an elementary series and a proven error bound.**
 
@@ -105,5 +107,36 @@ release) and executes the tutorials locally before each release.
 
 ## Citing
 
-Please cite the accompanying paper (Hippke et al., in prep.) and Mandel & Agol (2002); see
-[`CITATION.cff`](CITATION.cff). License: GPL-3.0-or-later.
+Please cite the accompanying paper, [Hippke, Agol & Heller (2026), *A fast elementary series to compute
+power-law limb-darkened transiting exoplanet light curves*](https://arxiv.org/abs/2612.20264), and Mandel & Agol (2002);
+see [`CITATION.cff`](CITATION.cff). If you use `MarginalTransitModel` or the importance sampler, please also cite
+[Hippke, Agol & Heller (2026), *Rapid computation of exoplanet transit posteriors by analytic marginalisation of limb
+darkening and importance sampling*](https://arxiv.org/abs/2612.22018). License: GPL-3.0-or-later.
+
+```
+@ARTICLE{2026arXiv261220264H,
+       author = {{Hippke}, Michael and {Agol}, Eric and {Heller}, Ren{\'e}},
+        title = "{A fast elementary series to compute power-law limb-darkened transiting exoplanet light curves}",
+      journal = {arXiv e-prints},
+         year = 2026,
+        month = dec,
+          eid = {arXiv:2612.20264},
+        pages = {arXiv:2612.20264},
+archivePrefix = {arXiv},
+       eprint = {2612.20264},
+ primaryClass = {astro-ph.EP}
+}
+
+@ARTICLE{2026arXiv261222018H,
+       author = {{Hippke}, Michael and {Agol}, Eric and {Heller}, Ren{\'e}},
+        title = "{Rapid computation of exoplanet transit posteriors by analytic marginalisation of limb darkening and importance sampling}",
+      journal = {arXiv e-prints},
+         year = 2026,
+        month = dec,
+          eid = {arXiv:2612.22018},
+        pages = {arXiv:2612.22018},
+archivePrefix = {arXiv},
+       eprint = {2612.22018},
+ primaryClass = {astro-ph.EP}
+}
+```
