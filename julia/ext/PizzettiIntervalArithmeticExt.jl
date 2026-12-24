@@ -47,6 +47,8 @@ function _bound_interval(zI, pI, γ::Rational{BigInt}, M::Int)
     m1 = M + 1
     bm = abs(_beta_rat(γ, m1))
     iszero(bm) && return _I(0)
+    # Theorem 2 (extended, lean/Pizzetti/Ext/Series.lean) holds for 0 <= γ <= 2M + 3 only
+    (0 <= γ <= 2M + 3) || throw(DomainError(γ, "the truncation bound needs 0 <= α/2 <= 2M + 3"))
     w = 1 - zI * zI
     e = (2 * zI * pI + pI * pI) / w
     sup(e) < 1 || return interval(0.0, Inf)
@@ -67,9 +69,11 @@ Rigorous enclosure of the exact flux for an occultor inside the stellar disk
 (requires the series to converge, `(2zp + p²)/(1 - z²) < 1`): the interior series
 evaluated in interval arithmetic with exact rational coefficients, widened by the
 truncation bound of Theorem 2. Throws a `DomainError` where the series does not
-converge (near and across the limb).
+converge (near and across the limb), an `ArgumentError` for even `M`, and a `DomainError` for an
+exponent with α/2 > 2M + 3 (beyond the proven range of the bound).
 """
 function Pizzetti.occult_interval(z::Real, p::Real, law::LimbDarkening; M::Int = SERIES_M)
+    isodd(M) || throw(ArgumentError("occult_interval: Theorem 2 needs an odd truncation order M, got $M"))
     zI = _I(abs(z))
     pI = _I(abs(p))
     α, c = power_terms(law)

@@ -574,7 +574,7 @@ class MarginalTransitModel:
         self.fixed = np.array([t_ref, params.per, params.rp, a, a * math.cos(inc * _DEG),
                                params.ecc, params.w * _DEG], dtype=float)
         self.idx = np.array([CANON.index(q) for q in self.geo_names], dtype=np.int64)
-        circular = params.ecc < 1e-5 and "ecc" not in self.free
+        circular = params.ecc <= 0.0 and "ecc" not in self.free
         if reparam not in ("auto", "none"):
             raise ValueError('reparam must be "auto" or "none"')
         self.t14 = bool(reparam == "auto" and "a" in self.free and circular)
@@ -657,7 +657,7 @@ class MarginalTransitModel:
         amp = math.log(max(np.std(self.y), np.median(yerr)))
         self.gp_x0 = np.clip(np.array([amp, math.log(T14), 0.0])[self.gp_free], self.gp_lo + 1e-3, self.gp_hi - 1e-3)
         self.gp_fx = None
-        if len(self.gp_free) == 0 and self.fixed[5] < 1e-5 and not ({"per", "ecc", "w"} & set(self.free)):
+        if len(self.gp_free) == 0 and self.fixed[5] <= 0.0 and not ({"per", "ecc", "w"} & set(self.free)):
             self._setup_gp_fixed(T14)
 
     def _setup_gp_fixed(self, T14):
@@ -2553,7 +2553,7 @@ class FitResult:
             raise ValueError("reweight_density needs the result of fit() on a circular orbit, once")
         if o["secondary"]:
             raise ValueError("reweight_density needs a transit, not an eclipse")
-        if o["ecc"] >= 1e-5 or "ecc" in o["free"] or "w" in o["free"]:
+        if o["ecc"] > 0.0 or "ecc" in o["free"] or "w" in o["free"]:
             raise ValueError("reweight_density needs a fit with ecc = 0 and neither ecc nor w free")
         if "a" not in o["free"]:
             raise ValueError('reweight_density needs "a" in free')

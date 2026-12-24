@@ -95,6 +95,11 @@ def _bound_g(z, p, g, MM, Gt):
     bm = abs(beta(g, m1))
     if bm == 0.0:
         return 0.0
+    # the bound is proven for odd MM and 0 <= g <= 2 MM + 3 (paper Theorem 2 needs MM + 1 > g; the
+    # extension to g <= 2 MM + 3 is lean/Pizzetti/Ext/Series.lean, abs_S_M_sub_D_alpha_le_ext); outside
+    # that range it can fail (M = 1, alpha = 24), so the series is not used there
+    if MM % 2 == 0 or g < 0.0 or g > 2.0 * MM + 3.0:
+        return 1e300
     w = 1.0 - z * z
     e = (2.0 * z * p + p * p) / w
     if not (e < 1.0):
@@ -119,7 +124,7 @@ def _bound_g(z, p, g, MM, Gt):
 
 @njit(cache=True)
 def bound(z, p, g, MM):
-    """Rigorous bound B_M(z, p; g) on |S_M - D_g| (MM odd, MM + 1 > g).
+    """Rigorous bound B_M(z, p; g) on |S_M - D_g| (MM odd, 0 <= g <= 2 MM + 3; 1e300 otherwise).
     Written as e^(M+1) sum_l G (lam/2)^l (1-lam)^(M+1-l), lam = 2z/(2z+p), so
     that no power over- or underflows. Returns 0 for integer g <= MM."""
     m1 = MM + 1

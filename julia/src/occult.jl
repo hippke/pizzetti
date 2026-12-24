@@ -111,6 +111,40 @@ end
 const _NO_CONTACT = ContactExpansion(0.0, zeros(3, 2), zeros(2, 1), zeros(0, 1), zeros(0, 2, 1), zeros(0, 2, 1), Float64[], Inf, 0.0, 0.0)
 const _NO_PROVEN = ProvenLimb(0.0, Float64[], zeros(0, 2), Int[], Float64[], zeros(0, 1, 3, 1), Int[], Float64[])
 
+# Largest exponent α for which :auto uses the sinh-trapezoid rules: their steps are tuned for physical
+# laws, and the band rule loses accuracy beyond α ~ 14 when the interior series stops deep inside the
+# disk; larger exponents go to the contact expansions or quadrature (as for p >= TRAP_PMAX).
+const FAST_AMAX = 10.0
+
+# Exponents γ = α/2 closer than HALF_DELTA to a half-integer n (but farther than the 1e-9 at which the
+# connection formula switches to its logarithmic form) lose digits there: its two terms grow like
+# 1/(γ - n) and cancel. The contact expansions evaluate such a term by 5-point Lagrange interpolation in
+# γ through n + HALF_DELTA * (-2:2) (the blocked flux is analytic in γ).
+const HALF_DELTA = 1e-3
+
+function _regularise_half(γ::AbstractVector, c::AbstractVector)
+    og = Float64[]
+    oc = Float64[]
+    for (g, cc) in zip(Float64.(γ), Float64.(c))
+        n = floor(g) + 0.5
+        if 1e-9 < abs(g - n) < HALF_DELTA && n > 0
+            nodes = n .+ HALF_DELTA .* (-2:2)
+            for i in 1:5
+                w = 1.0
+                for j in 1:5
+                    j == i || (w *= (g - nodes[j]) / (nodes[i] - nodes[j]))
+                end
+                push!(og, nodes[i])
+                push!(oc, cc * w)
+            end
+        else
+            push!(og, g)
+            push!(oc, cc)
+        end
+    end
+    og, oc
+end
+
 function Occultor(p::Real, law::LimbDarkening; series_tol = SERIES_TOL, limb::Symbol = :auto, nlimb::Integer = 0,
                   M::Integer = SERIES_M, samples = nothing)
     (isodd(M) && M >= 1) || throw(ArgumentError("the series order M must be odd"))
@@ -125,8 +159,9 @@ function Occultor(p::Real, law::LimbDarkening; series_tol = SERIES_TOL, limb::Sy
     N = sum(c[i] / (α[i] + 2) for i in eachindex(c))
     total = 2T(π) * N
     zc = series_tol > 0 ? _series_cut(Float64(_val(p)), Float64.(_val.(α)), Float64.(_val.(c)), Float64(_val(series_tol)), M) : -1.0
-    # Theorem 2 needs M + 1 > γ for every exponent
-    any(g -> _val(g) >= M + 1, γ) && (zc = -1.0)
+    # Theorem 2 holds for 0 <= γ <= 2M + 3 (M + 1 > γ in the paper, extended in
+    # lean/Pizzetti/Ext/Series.lean); beyond that the series is not used
+    any(g -> _val(g) > 2M + 3, γ) && (zc = -1.0)
     qc = quadratic_coefficients(law)
     quad = qc !== nothing
     u1, u2 = quad ? (T(qc[1]), T(qc[2])) : (zero(T), zero(T))
@@ -174,7 +209,8 @@ function Occultor(p::Real, law::LimbDarkening; series_tol = SERIES_TOL, limb::Sy
     # the disk has no valid contour, in which case the contact expansions are used as before
     usetrap = false
     trap = _NO_TRAP
-    if !quad && T === Float64 && 0 < p < TRAP_PMAX && mode in (:auto, :trapezoid, :interpolate)
+    if !quad && T === Float64 && 0 < p < TRAP_PMAX && mode in (:auto, :trapezoid, :interpolate) &&
+       (mode != :auto || maximum(α; init = 0.0) <= FAST_AMAX)
         pf = Float64(p)
         if mode != :auto || !(zc > pf && band_gamma(pf, zc) < 0)
             γf = Float64.(γ)
@@ -194,8 +230,9 @@ function Occultor(p::Real, law::LimbDarkening; series_tol = SERIES_TOL, limb::Sy
         else
             # exponents 0 and 1 in closed form, the others by the expansions
             ib = [i for i in eachindex(γ) if !(γ[i] == 0 || γ[i] == 1)]
-            tabs = lens_tables(γ[ib], jl; nc = CONTACT_NS + 1)
-            ce = contact_build(p, γ[ib], c[ib], tabs, zc)
+            γb, cb = _regularise_half(γ[ib], c[ib])
+            tabs = lens_tables(γb, jl; nc = CONTACT_NS + 1)
+            ce = contact_build(p, γb, cb, tabs, zc)
             if ce.est <= CONTACT_TOL
                 c0 = sum((c[i] for i in eachindex(γ) if γ[i] == 0); init = 0.0)
                 c1 = sum((c[i] for i in eachindex(γ) if γ[i] == 1); init = 0.0)

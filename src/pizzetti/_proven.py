@@ -648,7 +648,8 @@ def build(p, gams, cs, tabs, lens, z_lo, total, tau):
     Returns zb (npc, 2) z-ranges, kinds, centres s0, polynomial store
     (npc, nt+1, 3, NB+1), degrees, ok, bounds (flux units)."""
     nt = gams.shape[0]
-    tau_abs = tau * total
+    # |total|: a law whose disk-integrated intensity is negative still has a positive tolerance
+    tau_abs = tau * abs(total)
     zl_series = max(z_lo, p + 1e-12)
     kap_c = 4.0 * zl_series * p / ((1.0 - (zl_series - p)) * (1.0 + (zl_series - p)))
     kap_c = min(kap_c, 1.0)
@@ -714,7 +715,7 @@ def build(p, gams, cs, tabs, lens, z_lo, total, tau):
             zb[i, 0] = z_of_kappa(p, lo[i])
             zb[i, 1] = z_of_kappa(p, hi[i]) if hi[i] < 1.0 else 1.0 - p
     zb[0, 1] = 1.0 + p
-    return zb, kinds[:npc].copy(), s0s[:npc].copy(), store[:npc].copy(), degs[:npc].copy(), ok, bnds[:npc] / total
+    return zb, kinds[:npc].copy(), s0s[:npc].copy(), store[:npc].copy(), degs[:npc].copy(), ok, bnds[:npc] / abs(total)
 
 
 @njit(cache=True, fastmath=FASTMATH, error_model="numpy")

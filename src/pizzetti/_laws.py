@@ -53,7 +53,7 @@ _FD_W = np.array([1.0, -8.0, 8.0, -1.0])
 
 
 def blocked_mulogmu(z, rp, h=0.01):
-    """Blocked flux of mu ln(mu) = d/dalpha mu^alpha at alpha = 1, by a fifth-order
+    """Blocked flux of mu ln(mu) = d/dalpha mu^alpha at alpha = 1, by a five-point (fourth-order)
     central difference in the exponent (truncation ~1e-11, see tests)."""
     f = [blocked_power(z, rp, 1.0 + k * h) for k in (-2, -1, 1, 2)]
     return (f[0] - 8.0 * f[1] + 8.0 * f[2] - f[3]) / (12.0 * h)
@@ -233,7 +233,7 @@ class Logarithmic(Law):
     name, K, D = "logarithmic", 3, _D3
 
     def linmap(self, alpha=None):
-        # mu ln mu = d/dalpha mu^alpha at alpha = 1: fifth-order central difference of
+        # mu ln mu = d/dalpha mu^alpha at alpha = 1: five-point (fourth-order) central difference of
         # four power terms (exponents alpha = 1 +- h, 1 +- 2h; g = alpha / 2)
         W = np.zeros((7, 3))
         W[0] = [0.0, -1.0, 1.0]

@@ -76,7 +76,7 @@ function rsky(t::Real, P::TransitParams)
     si = sin(inc)
     e = P.ecc
     f0 = T(π) / 2 - ω                                  # true anomaly at conjunction
-    if _val(e) < 1e-5
+    if _val(e) <= 0
         # true = mean anomaly; time of periastron as in batman
         tp = P.t0 - P.per * f0 / (2T(π))
         x = (t - tp) / P.per
@@ -99,7 +99,7 @@ rsky(t::AbstractArray, P::TransitParams) = rsky.(t, Ref(P))
 
 # Float64, circular orbit: branch-free loop that the compiler vectorises
 function rsky(t::AbstractArray{Float64}, P::TransitParams{Float64})
-    P.ecc >= 1e-5 && return rsky.(t, Ref(P))
+    P.ecc > 0 && return rsky.(t, Ref(P))
     out = similar(t)
     inc = P.inc * π / 180
     ω = P.w * π / 180

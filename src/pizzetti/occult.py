@@ -29,6 +29,11 @@ LIMB_TOL = 1e-16
 #: non-integer exponent and j-term, against ~1 us per exponent and sample for the
 #: quadrature; measured break-even 150 samples for p = 0.02, 280 for p = 0.1).
 CONTACT_BREAK_EVEN = 4.5
+#: largest exponent alpha for which limb="fast" uses the sinh-trapezoid rules and their interpolants:
+#: their step sizes are tuned for physical laws; the band rule loses accuracy beyond alpha ~ 14 when the
+#: interior series stops deep inside the disk (1e-8 at alpha = 20, p = 0.29; 1e14 at alpha = 70), so larger
+#: exponents go to the contact expansions or quadrature (as for p >= 0.3)
+FAST_AMAX = 10.0
 
 #: limb samples from which the Chebyshev interpolants (_interp) beat the direct rules
 INTERP_BREAK_EVEN = 150
@@ -268,7 +273,7 @@ def _general_flux(z, k, gams, cs, z_c, tables, gu, gw, ju, jw, has, ltabs, llens
             zb_, kinds_, s0s_, store_, degs_, okp, bnds_ = _proven.build(k, gams, cs, ltabs, llens, z_c, total, ltol)
             # pieces whose bound could not be met are left to quadrature
             for q in range(bnds_.shape[0]):
-                if not bnds_[q] < np.inf:
+                if not (0.0 <= bnds_[q] < np.inf):
                     zb_[q, 0] = np.nan
                     zb_[q, 1] = np.nan
             _proven.evaluate(zl[:ml], k, gams, zb_, kinds_, s0s_, store_, degs_, bl)
@@ -592,6 +597,37 @@ def _limb_fast(z, k, gams, c, z_c, pl, mode, ltol):
                          lt, ll, cgams, ccs, c01, mode, ltol, *TWr, *BW, band, gam_in, *CW)
 
 
+#: exponents g = alpha/2 closer than HALF_DELTA to a half-integer n (but farther than the 1e-9 at which
+#: _lens switches to the logarithmic connection formula) lose digits in the connection formula: its two
+#: terms grow like 1/(g - n) and cancel, relative rounding ~ eps/|g - n| (3.9e-8 flux error at
+#: alpha = 3 + 2.1e-9, p = 0.32). The contact expansions evaluate such a term by 5-point Lagrange
+#: interpolation in g through n + HALF_DELTA * (-2, ..., 2) (the blocked flux is analytic in g; the
+#: node n uses the logarithmic form; interpolation error ~ HALF_DELTA^5, rounding ~ eps / HALF_DELTA).
+HALF_DELTA = 1e-3
+
+
+def _regularise_half(gams, cs):
+    """Exponents and coefficients for the contact expansions, with near-half-integer terms replaced
+    by their Lagrange interpolation in g (see HALF_DELTA)."""
+    og, oc = [], []
+    for g, cc in zip(gams, cs):
+        n = np.floor(g) + 0.5
+        d = g - n
+        if 1e-9 < abs(d) < HALF_DELTA and n > 0.0:
+            nodes = n + HALF_DELTA * np.arange(-2.0, 3.0)
+            for i in range(5):
+                w = 1.0
+                for j in range(5):
+                    if j != i:
+                        w *= (g - nodes[j]) / (nodes[i] - nodes[j])
+                og.append(nodes[i])
+                oc.append(cc * w)
+        else:
+            og.append(g)
+            oc.append(cc)
+    return np.array(og, dtype=np.float64), np.array(oc, dtype=np.float64)
+
+
 def _limb_tables(z, k, gams, c, z_c, pl, mode, ltol, n_limb):
     """Limb by quadrature (mode 0), contact expansions (1) or proven pieces (2)."""
     jl = limb_jmax(k, z_c) if k < 0.5 else _contact.JC
@@ -602,7 +638,7 @@ def _limb_tables(z, k, gams, c, z_c, pl, mode, ltol, n_limb):
     if mode == 2 and k < 0.5:
         ltabs, llens = limb_tables(gams, jl)
     elif mode == 1 and k < 0.5 and n_limb >= CONTACT_BREAK_EVEN * jl:
-        cgams, ccs = np.ascontiguousarray(gams[~integer]), np.ascontiguousarray(c[~integer])
+        cgams, ccs = _regularise_half(gams[~integer], c[~integer])
         # the fixed-order expansions use the first NS + 1 coefficients of each series
         ltabs, llens = limb_tables(cgams, jl, _contact.NS + 1)
         if cgams.size == 0:
@@ -634,7 +670,8 @@ def occult(z, rp, u, limb_dark="quadratic", series_tol=SERIES_TOL, limb="fast", 
             samples on, their Chebyshev interpolants (_interp, built from ~70
             rule evaluations through the connection formula at second contact;
             ~40 us per light curve). Both agree with the quadrature to ~1e-15.
-            Larger occultors use the contact expansions or quadrature as before.
+            Larger occultors, and laws with an exponent above FAST_AMAX = 10, use the
+            contact expansions or quadrature as before.
         "trapezoid", "interpolate": force one of the two.
         "contact": power series about first and second contact, of
             fixed order, with coefficients computed once per light curve
@@ -675,7 +712,7 @@ def occult(z, rp, u, limb_dark="quadratic", series_tol=SERIES_TOL, limb="fast", 
         if mode == 2 and z_c < 0:
             mode = 1          # interior series disabled: nothing to match
         n_limb = _count_limb(z, z_c, 1.0 + k)
-        if mode == 5 and (k >= _trap.P_MAX or
+        if mode == 5 and (k >= _trap.P_MAX or pl["amax_all"] > FAST_AMAX or
                           (z_c > k and _trap.band_gamma(k, z_c, pl["amax_all"]) < 0.0)):
             mode = 1          # large occultors, or no contour for the band: contact expansions or quadrature
         if mode == 5:

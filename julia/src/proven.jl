@@ -533,7 +533,7 @@ function proven_build(p::Float64, γ::Vector{Float64}, c::Vector{Float64}, tabs:
                       z_lo::Float64, total::Float64, τ::Float64)
     NB = PROVEN_NB
     nt = length(γ)
-    τabs = τ * total
+    τabs = τ * abs(total)
     zls = max(z_lo, p + 1e-12)
     kap_c = min(4.0 * zls * p / ((1.0 - (zls - p)) * (1.0 + (zls - p))), 1.0)
     MAXP = 24
@@ -584,7 +584,7 @@ function proven_build(p::Float64, γ::Vector{Float64}, c::Vector{Float64}, tabs:
             zb[i, 1] = NaN; zb[i, 2] = NaN
         end
     end
-    ProvenLimb(p, copy(γ), zb, kinds[1:npc], s0s[1:npc], store[1:npc, :, :, :], degs[1:npc], bnds[1:npc] ./ total)
+    ProvenLimb(p, copy(γ), zb, kinds[1:npc], s0s[1:npc], store[1:npc, :, :, :], degs[1:npc], bnds[1:npc] ./ abs(total))
 end
 
 @inline function _hornerN(st, pc, i, f, N, x)

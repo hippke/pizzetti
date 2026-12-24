@@ -742,7 +742,7 @@ def design(tt, ksup, wts, t0, per, rp, a, b, ecc, w, tol, A_half, Gt):
     z = np.empty(nt)
     ab = abs(b)
     inc = math.acos(min(ab / a, 1.0))
-    if ecc < 1.0e-5:
+    if ecc <= 0.0:
         _orbit._rsky_circular(tt, t0, per, a, math.sin(inc), 0.25, 1, z)
     else:
         _orbit._rsky_eccentric(tt, t0, per, a, inc, ecc, w, 1, z)
@@ -783,7 +783,7 @@ def design_par(tt, ksup, wts, t0, per, rp, a, b, ecc, w, tol, A_half, Gt, chunk)
         i1 = min(n, i0 + chunk)
         r0, r1 = i0 * ksup, i1 * ksup
         z = np.empty(r1 - r0)
-        if ecc < 1.0e-5:
+        if ecc <= 0.0:
             _orbit._rsky_circular(tt[r0:r1], t0, per, a, si, 0.25, 1, z)
         else:
             _orbit._rsky_eccentric(tt[r0:r1], t0, per, a, inc, ecc, w, 1, z)
@@ -810,7 +810,7 @@ def design_theta(tt, ksup, wts, t0, per, rp, a, b, ecc, w, tol, A_half, Gt):
     z = np.empty(nt)
     ab = abs(b)
     inc = math.acos(min(ab / a, 1.0))
-    if ecc < 1.0e-5:
+    if ecc <= 0.0:
         _orbit._rsky_circular(tt, t0, per, a, math.sin(inc), 0.25, 1, z)
     else:
         _orbit._rsky_eccentric(tt, t0, per, a, inc, ecc, w, 1, z)
@@ -849,7 +849,7 @@ def design_theta_par(tt, ksup, wts, t0, per, rp, a, b, ecc, w, tol, A_half, Gt, 
         i1 = min(n, i0 + chunk)
         r0, r1 = i0 * ksup, i1 * ksup
         z = np.empty(r1 - r0)
-        if ecc < 1.0e-5:
+        if ecc <= 0.0:
             _orbit._rsky_circular(tt[r0:r1], t0, per, a, si, 0.25, 1, z)
         else:
             _orbit._rsky_eccentric(tt[r0:r1], t0, per, a, inc, ecc, w, 1, z)
@@ -893,7 +893,7 @@ def design_theta_ws(tt, ksup, wts, t0, per, rp, a, b, ecc, w, tol, A_half, Gt, w
     z_c = terms_cut(k, tol, Gt)
     nt = tt.shape[0]
     n = A.shape[0]
-    circ = ecc < 1.0e-5
+    circ = ecc <= 0.0
     si = math.sin(inc)
     # the sky separation changes no faster than the orbital speed, at most 2 pi a / per sqrt((1 + e) / (1 - e)) (at
     # periastron); a mid-time behind the star (zm = BIGD) is bounded by the separation where the planet crosses the

@@ -1,5 +1,33 @@
 # Changelog
 
+## 0.7.1
+
+Fixes from a mathematical audit of the papers, the code and the Lean formalisation (December 2026). Results of
+physical limb-darkening laws are unchanged except where noted.
+
+- Proven limb mode (`limb="proven"`): a law whose disk-integrated intensity is negative made every piece fail and
+  the bound -inf, so the limb samples came back as flux 1 marked certified. The tolerance and the bounds now use
+  |total| (Python `_proven.build`, Julia `proven_build`), and only finite non-negative bounds count.
+- Interior series bound: proven for odd truncation orders M and 0 <= alpha/2 <= 2M + 3 (the paper's Theorem 2 needs
+  M + 1 > alpha/2; the extension and a counterexample beyond it are in `lean/Pizzetti/Ext/Series.lean`). Outside
+  that range the series is no longer used (Python `_series.bound` returns 1e300); Julia `series_bound`, the series
+  cut and `occult_interval` throw an `ArgumentError` for even M, and the interval enclosure a `DomainError` for
+  alpha/2 > 2M + 3. Julia's `Occultor` now uses the series up to alpha/2 <= 2M + 3 (was alpha/2 < M + 1).
+- Exponents within 2e-3 of an odd integer alpha (but not on it): the connection formula of the contact expansions
+  cancels there (relative rounding ~ eps/|alpha/2 - n|; 3.9e-8 flux error at alpha = 3 + 2.1e-9, p = 0.32, in the
+  default mode). Such a term is now evaluated by 5-point Lagrange interpolation in the exponent through
+  n + 1e-3 (-2..2) (`occult._regularise_half`, Julia `_regularise_half`); error below 1e-12 in the tests.
+- `limb="fast"` with an exponent alpha > 10 (`FAST_AMAX`) now uses the contact expansions or quadrature instead of
+  the sinh-trapezoid band rule and its interpolants, whose steps are tuned for physical laws (errors of 1e-8 at
+  alpha = 20 and up to 1e14 at alpha = 70 for p = 0.29, where the interior series stops deep inside the disk).
+- Orbits: the circular formula is now used only for e = 0 exactly (was e < 1e-5, inherited from batman), so the
+  separation and the likelihood are continuous in e (the jump was up to 4e-7 in flux). Light curves with
+  0 < e < 1e-5 differ from batman's by O(a e).
+- Docstring of the logarithmic law: the finite difference is five-point and fourth order (said fifth order).
+- Lean (`lean/`): second round of modules, now 53 modules and 1,125 declarations, 0 sorry: the fit paper's analytic
+  mathematics (`Fit/`), Supplement Theorem 1 end to end with the code's checks (`Cert/`), and code-to-Lean bridges
+  (`Ext/`). See `lean/README.md` and `lean/plans/audit/`.
+
 ## 0.7.0
 
 - New opt-in first stage for importance sampling: `fit(proposal="windows")` (also `profile_is(proposal="windows")`)

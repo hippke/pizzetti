@@ -77,16 +77,20 @@ end
 """
     series_bound(z, p, γ, M = SERIES_M)
 
-Theorem 2: rigorous bound on |S_M - D_γ| (requires M odd and M + 1 > γ).
-Zero for integer γ ≤ M (the series terminates). Written as
+Theorem 2: rigorous bound on |S_M - D_γ| for odd `M` and `0 ≤ γ ≤ 2M + 3` (the paper's Theorem 2
+needs `M + 1 > γ`; the extension is `lean/Pizzetti/Ext/Series.lean`, `abs_S_M_sub_D_alpha_le_ext`).
+Throws an `ArgumentError` for even `M`; returns `Inf` for `γ` outside `[0, 2M + 3]`, where the bound
+can fail. Zero for integer γ ≤ M (the series terminates). Written as
 `e^(M+1) Σ_l G (λ/2)^l (1-λ)^(M+1-l)`, `λ = 2z/(2z+p)`, so that no power over-
 or underflows. Returns `Inf` where the series does not converge (e ≥ 1).
 """
 function series_bound(z, p, γ, M::Integer = SERIES_M)
     T = float(promote_type(typeof(z), typeof(p), typeof(γ)))
+    isodd(M) || throw(ArgumentError("series_bound: Theorem 2 needs an odd truncation order M, got $M"))
     m1 = M + 1
     bm = abs(series_beta(T(γ), m1))
     iszero(bm) && return zero(T)
+    (0 <= γ <= 2M + 3) || return T(Inf)
     w = 1 - z * z
     e = (2z * p + p * p) / w
     e < 1 || return T(Inf)
@@ -162,10 +166,13 @@ end
 function _zcut(p::Float64, γ::Vector{Float64}, cabs::Vector{Float64}, scale::Float64, tol::Float64,
                M::Integer = SERIES_M)
     (0 < p < 1 && tol > 0 && isfinite(scale)) || return -1.0
+    isodd(M) || throw(ArgumentError("series cut: Theorem 2 needs an odd truncation order M, got $M"))
     m1 = M + 1
     G = _Gcoef(M)
     bm = [cabs[i] * abs(series_beta(γ[i], m1)) * scale for i in eachindex(γ)]
     all(iszero, bm) && return (1.0 - p) * (1 - 1e-15)       # integer exponents only: the series is exact
+    # the bound is proven for 0 <= γ <= 2M + 3 only (lean/Pizzetti/Ext/Series.lean)
+    any(i -> !iszero(bm[i]) && !(0 <= γ[i] <= 2M + 3), eachindex(γ)) && return -1.0
     function fb(z)
         w = 1 - z * z
         t = 0.0

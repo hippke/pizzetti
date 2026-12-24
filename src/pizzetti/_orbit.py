@@ -70,7 +70,7 @@ def eccentric_anomaly(M, e):
 @njit(cache=True)
 def _true_anomaly(t, tc, per, ecc, omega):
     f0 = pi / 2.0 - omega
-    if ecc < 1.0e-5:
+    if ecc <= 0.0:
         E = f0
         M = f0
     else:
@@ -79,7 +79,7 @@ def _true_anomaly(t, tc, per, ecc, omega):
     tp = tc - per * M / 2.0 / pi
     n = t.shape[0]
     f = np.empty(n)
-    if ecc < 1.0e-5:
+    if ecc <= 0.0:
         for i in range(n):
             x = (t[i] - tp) / per
             f[i] = (x - np.trunc(x)) * 2.0 * pi
@@ -99,7 +99,7 @@ def rsky(t, tc, per, a, inc, ecc, omega, transittype):
     n = t.shape[0]
     d = np.empty(n)
     si = np.sin(inc)
-    if ecc < 1.0e-5:
+    if ecc <= 0.0:
         # time of periastron as in batman (true = mean anomaly for e = 0)
         tp = tc - per * (pi / 2.0 - omega) / 2.0 / pi
         _rsky_circular(t, tp, per, a, si, omega / (2.0 * pi), transittype, d)
