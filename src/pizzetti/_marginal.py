@@ -586,10 +586,11 @@ def marg_theta_parts(B, y, gx, gw):
 
 
 @njit(cache=True)
-def theta_parts_normal(G, r, B, y, yy, shift, gx, gw, ext=np.zeros(0)):
+def theta_parts_normal(G, r, B, y, yy, shift, gx, gw, ext=np.zeros(0), dth=np.zeros(0)):
     """marg_theta_parts from the normal equations. With rows in B, chi2 comes from the explicit residual.
     Without rows (the sums were built elsewhere): chi2 = yy - 2 th r + th G th, where r and yy belong to the data
-    minus shift x the first column of the design, so that the solution for f0 is the shift + the first solved value."""
+    minus shift x the first column of the design, so that the solution for f0 is the shift + the first solved value.
+    dth (3 values; without rows only): r and yy belong to the data minus the design times dth (all three columns)."""
     s = np.empty(3)
     for i in range(3):
         if not G[i, i] > 0.0:
@@ -640,6 +641,9 @@ def theta_parts_normal(G, r, B, y, yy, shift, gx, gw, ext=np.zeros(0)):
             for j in range(3):
                 chi2 += th[i] * G[i, j] * th[j]
         th[0] += shift
+        if dth.shape[0] == 3:
+            for i in range(3):
+                th[i] += dth[i]
         if not th[0] > 0.0:
             return -np.inf, 0.0
     for i in range(3):

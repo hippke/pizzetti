@@ -189,14 +189,14 @@ def test_fit_is_grazing(b_true):
     p.ecc, p.w, p.limb_dark, p.u = 0.0, 90.0, "quadratic", [0.4, 0.25]
     y = pizzetti.TransitModel(p, t).light_curve(p) + 3e-4 * np.random.default_rng(0).standard_normal(t.size)
     m = pizzetti.MarginalTransitModel(p, t, y, 3e-4, free=("t0", "rp", "a", "b"), bounds={"rp": (0.0, 0.3)})
-    r = m.fit(method="is", seed=0, n=4000)
-    b = r.samples[:, r.labels.index("b")]
-    assert np.all(np.isfinite(r.samples))
-    assert np.percentile(b, 0.5) < b_true < np.percentile(b, 99.5)       # broad: b-rp degeneracy
-    # the profile cannot end at b = 1 + rp in the original coordinates; the split at the grazing boundary completes it
+    for r in (m.fit(method="is", seed=0, n=4000), m.fit(method="is", seed=0, n=4000, proposal="profile")):
+        b = r.samples[:, r.labels.index("b")]
+        assert np.all(np.isfinite(r.samples)) and r.diagnostics["is_ok"]
+        assert np.percentile(b, 0.5) < b_true < np.percentile(b, 99.5)       # broad: b-rp degeneracy
+    # the classic profile cannot end at b = 1 + rp in the original coordinates; the split at the grazing boundary completes it
     assert r.diagnostics["complete"] and r.diagnostics["stratified"] is True
     # and without the split, the bounded retry
-    d = m.fit(method="is", seed=0, n=4000, stratify=False).diagnostics
+    d = m.fit(method="is", seed=0, n=4000, stratify=False, proposal="profile").diagnostics
     assert d["complete"] and d["bounded_retry"] is True
 
 
@@ -357,12 +357,14 @@ def test_fit_is_bounded_retry():
     from _bounded_retry_ref import PATH
     ref = json.load(open(PATH))
     m = _bounded_retry_model()
-    r = m.fit(method="auto", seed=0, n=4000)
+    r = m.fit(method="auto", seed=0, n=4000, proposal="profile")
     assert r.diagnostics["method"] == "profile-IS" and r.diagnostics["bounded_retry"] is True
+    r1 = m.fit(method="auto", seed=0, n=4000)                    # the learned proposal
+    assert r1.diagnostics["is_ok"]
     for q in ("rp", "a", "b"):
-        x = r.samples[:, r.labels.index(q)]
-        assert abs(np.median(x) - ref[q]["median"]) < 0.2 * ref[q]["std"]
-        assert abs(np.std(x) / ref[q]["std"] - 1) < 0.2
+        for x in (r.samples[:, r.labels.index(q)], r1.samples[:, r1.labels.index(q)]):
+            assert abs(np.median(x) - ref[q]["median"]) < 0.2 * ref[q]["std"]
+            assert abs(np.std(x) / ref[q]["std"] - 1) < 0.2
 
 
 def test_pmc_refine_curved_target():
@@ -588,15 +590,15 @@ def pizzetti_fit_quiet(m):
 
 
 def test_fit_budget():
-    """max_evals / max_time stop profile importance sampling (a hard posterior: the S/N ~5 toy needs
-    the retry and the rescue, ~7e4 evaluations) with the best attempt so far, flagged; a budget that
+    """max_evals / max_time stop profile importance sampling (the S/N ~5 toy, a broad
+    posterior that takes about 1e4 evaluations) with the best attempt so far, flagged; a budget that
     does not bind changes nothing; a budget too small for the first proposal raises."""
     m, r0, _ = _shallow_fit()
     with warnings.catch_warnings(record=True) as wl:
         warnings.simplefilter("always")
-        r = m.fit(seed=0, n=4000, max_evals=20_000)
+        r = m.fit(seed=0, n=4000, max_evals=5_000)
     d = r.diagnostics
-    assert d["budget_exceeded"] and not d["is_ok"] and d["n_eval"] <= 20_000
+    assert d["budget_exceeded"] and not d["is_ok"] and d["n_eval"] <= 5_000
     assert any("budget" in str(x.message) for x in wl)
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
@@ -810,20 +812,20 @@ def test_cone_probability_blend_inside_cone():
 
 def test_fit_reruns_a_run_whose_mc_error_misses_its_target(monkeypatch):
     """A profile-IS run whose replicate error ends above _MC_FAIL x mc_tol is run once more with a derived seed (1 in 50
-    seeds of HD 213885 b on the benchmark); a run that passes is returned unchanged."""
+    seeds of HD 213885 b on the benchmark); a run that passes is returned unchanged (the default pools the two runs instead: tests/test_gn.py)."""
     pytest.importorskip("scipy")
     from pizzetti import marginal as M
     t, y, p = data(sigma=200e-6)
     m = pizzetti.MarginalTransitModel(p, t, y, 200e-6)
-    r0 = m.fit(method="is", seed=3)
+    r0 = m.fit(method="is", proposal="profile", seed=3)
     assert "mc_retry" not in r0.diagnostics and r0.diagnostics["mc_err"] <= M._MC_FAIL * 0.03
-    second = m.fit(method="is", seed=[3, 1])                                    # the derived seed, unpatched
+    second = m.fit(method="is", proposal="profile", seed=[3, 1])                                    # the derived seed, unpatched
     assert "mc_retry" not in second.diagnostics
     monkeypatch.setattr(M, "_MC_FAIL", 0.5 * r0.diagnostics["mc_err"] / 0.03)     # this run now misses its target
     monkeypatch.setattr(M, "_MC_FAIL_NOT_OK", M._MC_FAIL)                        # ... and counts as failed
     with warnings.catch_warnings(record=True) as wl:
         warnings.simplefilter("always")
-        r = m.fit(method="is", seed=3)
+        r = m.fit(method="is", proposal="profile", seed=3)
     g = r.diagnostics
     assert g["mc_retry"]["mc_err"] == pytest.approx(r0.diagnostics["mc_err"])
     assert g["mc_retry"]["n_eval"] == r0.diagnostics["n_eval"] and g["n_eval"] > r0.diagnostics["n_eval"]
@@ -837,12 +839,12 @@ def test_fit_reruns_a_run_whose_mc_error_misses_its_target(monkeypatch):
     monkeypatch.setattr(M, "_MC_FAIL_NOT_OK", 0.0)
     with warnings.catch_warnings(record=True) as wl:
         warnings.simplefilter("always")
-        r = m.fit(method="is", seed=3)
+        r = m.fit(method="is", proposal="profile", seed=3)
     assert not r.diagnostics["is_ok"] and any("second run" in str(w.message) for w in wl)
     assert r.diagnostics["mc_err"] == min(r0.diagnostics["mc_err"], second.diagnostics["mc_err"])
-    r2 = m.fit(method="is", seed=[3])                                            # a list seed: reproducible retry
+    r2 = m.fit(method="is", proposal="profile", seed=[3])                                            # a list seed: reproducible retry
     assert r2.diagnostics["mc_retry"]["n_eval"] > 0
-    np.testing.assert_array_equal(r2.samples, m.fit(method="is", seed=[3]).samples)
+    np.testing.assert_array_equal(r2.samples, m.fit(method="is", proposal="profile", seed=[3]).samples)
     monkeypatch.setattr(M, "_MC_FAIL_NOT_OK", 1e9)                               # retried, but not far off: ok
-    r3 = m.fit(method="is", seed=3)
+    r3 = m.fit(method="is", proposal="profile", seed=3)
     assert "mc_retry" in r3.diagnostics and r3.diagnostics["is_ok"] == r0.diagnostics["is_ok"]

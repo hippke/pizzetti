@@ -18,7 +18,7 @@ that is accurate to 10⁻¹⁵ (other laws).
 - **Compatible:** the same `TransitParams` / `TransitModel` interface as batman.
 - **Limb darkening integrated out:** `MarginalTransitModel` marginalises the limb darkening and
   the baseline analytically over their physical region (a cone in the Bernstein basis) and
-  samples the geometry by profile importance sampling, typically 40× fewer likelihood
+  samples the geometry by importance sampling with a proposal that learns from its own draws, typically 190× fewer likelihood
   evaluations than emcee on the full model ([details](marginal.md)).
 - **Detrending and fitting together:** `gp=pizzetti.GP()` fits a Gaussian process with the transit at O(N) per
   evaluation, with the limb darkening still integrated out ([details](marginal.md#correlated-noise-a-gaussian-process)).
@@ -27,7 +27,7 @@ that is accurate to 10⁻¹⁵ (other laws).
 import pizzetti as batman   # existing batman code runs unchanged
 ```
 
-Tutorials (ten notebooks from a first light curve to certified models, and six Julia scripts)
+Tutorials (22 notebooks from a first light curve to certified models and fits, and seven in Julia)
 are in the repository's [`examples/`](https://github.com/hippke/pizzetti/tree/main/examples) folder.
 
 ```{toctree}

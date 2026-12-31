@@ -1,4 +1,5 @@
-"""Stratified profile importance sampling: the posterior split at the grazing boundary."""
+"""Stratified profile importance sampling: the posterior split at the grazing boundary (``proposal="profile"``: the learned
+proposal of the default covers both sides at once, tests/test_gn.py)."""
 import json
 import math
 
@@ -48,7 +49,7 @@ def test_coordinates_round_trip_and_jacobian(kind, ecc, w):
 @pytest.mark.parametrize("case", ["b100", "b100lo"])
 def test_both_sides_found_and_match_the_references(case):
     m, _ = build(case)
-    r = m.profile_is(n=4000, rng=np.random.default_rng(1))
+    r = m.profile_is(proposal="profile", n=4000, rng=np.random.default_rng(1))
     assert r["is_ok"] and r["stratified"] and set(r["strata"]) == {"nongrazing", "grazing"}
     runs = [q for q in REFS if q["case"] == case and q["mode"] == "ns_marg"]
     assert abs(r["strata"]["grazing"]["mass"] - np.mean([q["grazing"] for q in runs])) < 0.03
@@ -62,7 +63,7 @@ def test_both_sides_found_and_match_the_references(case):
 def test_shares_of_the_posterior_have_one_error():
     """Two shares that sum to one have the same error, from both integrals."""
     m, _ = build("b100lo")
-    r = m.profile_is(n=2000, rng=np.random.default_rng(1), evidence=False)
+    r = m.profile_is(proposal="profile", n=2000, rng=np.random.default_rng(1), evidence=False)
     assert r["stratified"]
     a, b = r["strata"]["nongrazing"], r["strata"]["grazing"]
     assert a["mass"] + b["mass"] == pytest.approx(1.0)
@@ -80,7 +81,7 @@ def test_side_without_proposal_is_not_dropped(monkeypatch):
                         khat=np.inf, ess=0.0, n_eval=0, theta_map=np.asarray(x0, float), n_grid=0, complete=False)
         return orig(lp, x0, scale, prof=prof, n=n, **kw)
     monkeypatch.setattr(_sampling, "profile_is", no_grazing)
-    r = m.profile_is(n=4000, rng=np.random.default_rng(1))
+    r = m.profile_is(proposal="profile", n=4000, rng=np.random.default_rng(1))
     assert not r["stratified"] and "no proposal" in r["strata_note"]
     assert r["is_ok"] and grazing_masses(m, r) > 0.85
 
@@ -89,21 +90,21 @@ def test_empty_side_has_a_tiny_measured_mass():
     m, _ = build("small")
     # with the proposal inflate of 1.1 the first profile of this light curve usually passes on its own (seeds 1, 2, 4-6, 8);
     # seed 3 still splits at the grazing boundary
-    r = m.profile_is(n=4000, rng=np.random.default_rng(3))
+    r = m.profile_is(proposal="profile", n=4000, rng=np.random.default_rng(3))
     assert r["stratified"] and r["is_ok"]
     assert r["strata"]["grazing"]["mass"] < 1e-5
 
 
 def test_stratify_false_keeps_the_old_path():
     m, _ = build("b100lo")
-    r = m.profile_is(n=4000, rng=np.random.default_rng(1), stratify=False)
+    r = m.profile_is(proposal="profile", n=4000, rng=np.random.default_rng(1), stratify=False)
     assert r["stratified"] is None and "strata" not in r and r["is_ok"]
 
 
 def test_usable_first_profile_is_untouched():
     m, _ = build("b035")
-    a = m.profile_is(n=2000, rng=np.random.default_rng(1), evidence=False)
-    b = m.profile_is(n=2000, rng=np.random.default_rng(1), evidence=False, stratify=False)
+    a = m.profile_is(proposal="profile", n=2000, rng=np.random.default_rng(1), evidence=False)
+    b = m.profile_is(proposal="profile", n=2000, rng=np.random.default_rng(1), evidence=False, stratify=False)
     assert a["stratified"] is None and np.array_equal(a["theta"], b["theta"]) and a["n_eval"] == b["n_eval"]
 
 
@@ -116,8 +117,8 @@ def test_eccentric_orbit_agrees_with_the_old_path():
     y = pizzetti.TransitModel(p, t).light_curve(p) + 800e-6 * np.random.default_rng(3).standard_normal(t.size)
     m = pizzetti.MarginalTransitModel(p, t, y, 800e-6, free=("t0", "rp", "a", "b"),
                                       bounds={"t0": (-0.05, 0.05), "rp": (1e-3, 0.5), "a": (1.5, 40.0)})
-    a = m.profile_is(n=4000, rng=np.random.default_rng(1))
-    b = m.profile_is(n=4000, rng=np.random.default_rng(1), stratify=False)
+    a = m.profile_is(proposal="profile", n=4000, rng=np.random.default_rng(1))
+    b = m.profile_is(proposal="profile", n=4000, rng=np.random.default_rng(1), stratify=False)
     assert a["stratified"] and a["is_ok"] and b["is_ok"]
     assert abs(a["log_int"] - b["log_int"]) < 0.05
     assert abs(grazing_masses(m, a) - grazing_masses(m, b)) < 0.03
@@ -125,21 +126,23 @@ def test_eccentric_orbit_agrees_with_the_old_path():
 
 def test_fit_reports_the_grazing_mass_and_budget_stops():
     m, _ = build("b100lo")
-    d = m.fit(seed=1, n=4000).diagnostics
+    d = m.fit(proposal="profile", seed=1, n=4000).diagnostics
     assert d["stratified"] and d["is_ok"] and 0.85 < d["grazing_mass"] < 1.0
-    r = m.profile_is(n=4000, rng=np.random.default_rng(1), max_evals=10000)      # the whole call needs ~15 000
+    r = m.profile_is(proposal="profile", n=4000, rng=np.random.default_rng(1), max_evals=10000)      # the whole call needs ~15 000
     assert r["budget_exceeded"] and not r["is_ok"]
 
 
-def test_no_profile_at_all_gets_a_prior_seed():
-    """S/N 2.6: no conditional Hessian anywhere, so no attempt has draws; the rescue starts from the prior box. Reference:
+@pytest.mark.parametrize("proposal", ["profile", "gn"])
+def test_no_profile_at_all_gets_a_prior_seed(proposal):
+    """S/N 2.6: no conditional Hessian anywhere, so no attempt of the classic
+    profile has draws and the rescue starts from the prior box; the learned proposal has a component over that box. Reference:
     dynesty on the same integrand, ln I = -617.09 +- 0.05 (1500 live points), grazing mass 0.29."""
     t = np.concatenate([np.arange(-0.13, 0.13, 2 / 1440) + i * 3.5 for i in range(7)])
     p = params(0.01, 9.0, 0.3, 3.5)
     y = pizzetti.TransitModel(p, t).light_curve(p) + 1e-3 * np.random.default_rng(7).standard_normal(t.size)
     m = pizzetti.MarginalTransitModel(p, t, y, 1e-3, free=("t0", "rp", "a", "b"),
                                       bounds={"t0": (-0.05, 0.05), "rp": (1e-4, 0.5), "a": (1.5, 30.0)})
-    r = m.profile_is(n=4000, rng=np.random.default_rng(1))
+    r = m.profile_is(proposal=proposal, n=4000, rng=np.random.default_rng(1))
     assert r["is_ok"]
     assert abs(r["log_int"] + 617.09) < 0.25
     assert abs(grazing_masses(m, r) - 0.29) < 0.04

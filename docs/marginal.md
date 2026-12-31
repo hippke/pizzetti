@@ -96,15 +96,23 @@ result.diagnostics              # method, k-hat, ESS, physical_fraction, ...
 
 The geometry posterior has 4–5 dimensions and is close to Gaussian, especially after the
 internal reparametrisation from a/R⋆ to the total duration T14 (`reparam="auto"`, which keeps
-the prior uniform in a). `fit()` proceeds in four steps:
-1. It finds the maximum and the profile of the posterior.
-2. It draws from a heavy-tailed proposal fitted to that profile.
-3. It corrects the draws with exact importance weights, Pareto-smoothed and checked with k̂
-   and the effective sample size (accepted for k̂ < 0.5 and an ESS of at least 25% of the draws). The grid is refined where interpolating the conditional
-   mean between grid points would be off by more than 0.25 conditional sd (near the b = 0 wall
-   it moves non-linearly). If k̂ is still too high, a second stage adds a multivariate t fitted
-   to the weighted draws.
-4. If the diagnostics fail and the bounds allow grazing geometries, it splits the posterior at the
+the prior uniform in a). `fit()` proceeds in these steps:
+1. **Maximum and profile.** It finds the maximum of the posterior and steps along b. At each b, a stencil of one likelihood
+   evaluation per parameter keeps the whole design matrix, not only ln p. Between its points the design is taken as linear
+   (Gauss–Newton), which gives a local model of the marginal posterior, the cone included. The conditional mean, covariance and
+   integral over the other parameters follow from it without further light curves, for about eight evaluations per grid point.
+2. **First draws.** It draws 1024 points (n / 2) from a heavy-tailed proposal along that profile and gives each the exact importance
+   weight, Pareto-smoothed.
+3. **Learning.** It fits a new proposal to all weighted draws so far: a triangular map in which the marginal of b is corrected and the
+   other parameters have conditionals that can curve, change their width and be skewed along b, plus a broad component. Later
+   rounds add components at the draws with the largest weights and a Gaussian mixture. Where the data say little, a component
+   covers the whole prior box. Each round draws 1024 points, and all draws are weighted against the mixture of all proposals used, so an
+   imperfect proposal costs draws, not accuracy (draws that shaped a proposal are weighted with it, which biases ln Z by a
+   few hundredths for n below about 2000, and negligibly at the defaults). This repeats, at most six times, until k̂ < 0.5, the effective sample size
+   is large enough and no single draw dominates. One proposal covers both sides of the grazing boundary;
+   `diagnostics["grazing_mass"]` is the posterior probability of a grazing transit.
+4. **Fallbacks**, needed in 2 of 1000 fits of the paper's benchmark. If learning does not pass and the bounds allow grazing
+   geometries, it splits the posterior at the
    grazing boundary b = 1 − Rp/R⋆ and integrates each side on its own, in coordinates that suit that side, with
    adaptive importance sampling per side where needed. `strata` gives each side's share of the posterior.
 5. If that does not pass either, it repeats the construction in unbounded coordinates (logit/log of
@@ -113,14 +121,14 @@ the prior uniform in a). `fit()` proceeds in four steps:
    whole prior box, until k̂ < 0.7, the ESS is at least 25% of the draws and the quantiles are
    stable. It does not fall back to MCMC; `diagnostics["is_ok"]` says whether the draws pass, and
    `fit()` warns if they do not. Tutorials 12–16 explain each step.
-6. Finally it adds draws from the final proposal until the Monte Carlo error of the posterior quantiles is at most
+6. Finally it adds draws from a proposal learned from all rounds until the Monte Carlo error of the posterior quantiles is at most
    `mc_tol` (0.03 posterior sd, rms over the 2.5–97.5% quantiles of every parameter) and the output's effective sample
    size reaches `min_ess` (4000, so a corner plot has about as many distinct points; twice the minimum effective sample
    size of Agarwal, Vats & Elvira 2021). The draws are randomised quasi-Monte Carlo (`qmc=True`): scrambled Sobol points
    mapped through the proposal's inverse CDFs, which cover the proposal more evenly than random draws and make the
    quantiles about 5 times less noisy for the same number of draws. Each batch is split into 8 independently scrambled
    replicates; their spread is the Monte Carlo error, `diagnostics["mc_err"]` (the ESS does not show the gain of
-   quasi-random draws). `fit(qmc=False, mc_tol=None, min_ess=None, n=4000)` is the iid sampler of version 0.4.1.
+   quasi-random draws). `fit(proposal="profile", qmc=False, mc_tol=None, min_ess=None, n=4000)` is the iid sampler of version 0.4.1.
 
 The raw weights also give the Bayesian evidence, without nested sampling: `profile_is()` returns `lnz` and
 `lnz_err`, and `fit()` puts them in `diagnostics`. This needs finite `bounds` on every free parameter, since `per`
@@ -131,13 +139,26 @@ other laws), `lnz` is nan and `lnz_note` says why; `log_int` is still the integr
 if `is_ok`: `lnz_err` is a Monte Carlo error and cannot see a mode that no draw reached. On a grazing branch that reaches the
 `rp` bound, the evidence depends on that bound.
 
-**Gaussian windows (opt-in).** `fit(proposal="windows")` builds the first proposal from Gaussian windows along b
-instead of the profile grid (step 1-2 above). A flat prior in b is a sum of narrow Gaussians, so the posterior is a sum
-of window posteriors, each close to Gaussian. A Laplace fit of each gives one Student-t component of a mixture, and the
-importance weights use the whole mixture density, so they are unbiased whatever the window widths. Everything after the
-first draws is as above. On the paper's 100 benchmark light curves it needs 0.89 times the likelihood evaluations of the
-profile (wall time 0.87 times) at the same accuracy, with a wide spread between light curves (0.2 to 1.8 times). The
-log evidence agrees with the profile's (median difference 0.0002).
+**Other proposals.** `fit(proposal=...)` selects the construction; the default is `"gn"`, described above.
+
+- `"profile"` is the default of versions up to 0.7.1, with the same draws for the same seed: conditional fits by BFGS on ln p, Student-t
+  conditionals, a second mixture stage and grid refinement instead of the learning, then the fallbacks of steps 4–5, which it
+  needs in about a quarter of the fits ([tutorial 14](https://github.com/hippke/pizzetti/blob/main/examples/14_profile_importance_sampling.ipynb)
+  takes it apart).
+- `"windows"` builds its first stage from Gaussian windows along b instead of the grid. A flat prior in b is a sum of narrow Gaussians, so the
+  posterior is a sum of window posteriors, each close to Gaussian. A Laplace fit of each gives one Student-t component of a mixture.
+
+On the paper's 100 benchmark light curves, relative to `"profile"`:
+
+| `proposal` | evaluations | wall time | fits that need a fallback | evaluations before the first draw |
+|---|---|---|---|---|
+| `"gn"` | 0.51 | 0.49 | 2 of 1000 | 340 |
+| `"windows"` | 0.89 | 0.87 | – | 1,290 |
+| `"profile"` | 1 | 1 | 227 of 1000 | 1,740 |
+
+All three agree with the reference posteriors to the same accuracy (median deviation 0.07 posterior sd over the
+quantiles of all parameters, largest about 0.4). Of the 100 light curves, 94 are faster with `"gn"` than with
+`"profile"`. The largest slow-down is LHS 1140 b (1.55 times), where a thin grazing tail sets the 97.5% quantile of Rp/R⋆.
 
 **Eccentricity from a stellar density.** A transit hardly depends on e and ω once its duration and centre are fixed, so a
 fit of a circular orbit serves any orbit: the density it implies is then wrong by a factor g³, g = (1 + e sin ω)/√(1 − e²),
@@ -167,9 +188,9 @@ A TESS-like hot Jupiter with each method run to convergence ([tutorial 06](https
 
 | | likelihood evaluations | wall time | effective samples / s |
 |---|---|---|---|
-| `TransitModel` + emcee (7-D) | 752 k | 39 s | 37 |
-| `MarginalTransitModel` + emcee (5-D) | 336 k | 10.6 s | 248 |
-| `MarginalTransitModel.fit()` | 17.8 k | 1.0 s | 5830 |
+| `TransitModel` + emcee (7-D) | 752 k | 55 s | 26 |
+| `MarginalTransitModel` + emcee (5-D) | 336 k | 17 s | 156 |
+| `MarginalTransitModel.fit()` | 8.4 k | 0.6 s | 11 400 |
 
 The posteriors agree within 0.11 σ. The timings were taken on a loaded machine, so the
 evaluation counts are the more reliable measure.
@@ -224,8 +245,8 @@ a parameter fixed:
 `EnsembleSampler` work as without a GP, with the extra columns.
 
 **Sampling.** The GP adds up to three dimensions to the geometry. Where the data constrain them, the
-profile along b works as usual. Where they do not, its first attempt fails: a weak GP gives only an upper limit on `amp`, with a flat `tau`, and a trend much slower than the windows fixes only about amp/τ. Then
-step 4 above takes over. The bounded retry samples the GP parameters in logit coordinates, where a uniform plateau is
+profile along b works as usual. Where they do not (a weak GP gives only an upper limit on `amp`, with a flat `tau`, and a trend much slower than the windows fixes only about amp/τ),
+the proposal has to be learned in several rounds, and sometimes step 5 above takes over. The bounded retry samples the GP parameters in logit coordinates, where a uniform plateau is
 well behaved, and the rescue adds draws over their whole box. The priors matter on such a plateau, so the bounds are part of the model.
 
 **Data.**

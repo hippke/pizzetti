@@ -50,9 +50,10 @@ import numpy as np
 import numba
 from numba import njit
 
-from . import _gp, _laws, _orbit, _physnl, _powbasis
+from . import _gn, _gp, _laws, _orbit, _physnl, _powbasis
 from . import _marginal as K
 from . import _series
+from ._gn import BudgetExceeded
 from .terms import _A_HALF
 from .transitmodel import _exposure_offsets
 
@@ -166,7 +167,27 @@ def _draw_c(C, S, rng):
     return out
 
 
-def _draw_c_theta(T, S, rng):
+@njit(cache=True)
+def _reject_theta(T, L, todo, rng, tries, th):
+    """The rejection step of _draw_c_theta row by row: a row stops at its first accepted candidate."""
+    left = np.zeros(todo.shape[0], dtype=np.bool_)
+    for q in range(todo.shape[0]):
+        i = todo[q]
+        left[q] = True
+        for _ in range(tries):
+            z0, z1, z2 = rng.standard_normal(), rng.standard_normal(), rng.standard_normal()
+            f0 = T[i, 0] + L[i, 0, 0] * z0
+            c1 = T[i, 1] + L[i, 1, 0] * z0 + L[i, 1, 1] * z1
+            c2 = T[i, 2] + L[i, 2, 0] * z0 + L[i, 2, 1] * z1 + L[i, 2, 2] * z2
+            c0 = 6.0 * f0 - 2.0 * c1 - 3.0 * c2
+            if c0 >= 0.0 and c1 >= c0 and c2 >= c1:
+                th[i, 0], th[i, 1], th[i, 2] = f0, c1, c2
+                left[q] = False
+                break
+    return todo[left]
+
+
+def _draw_c_theta(T, S, rng, compiled=False):
     """As _draw_c, from the Gaussian of theta = (f0, c1, c2) (theta_moments_batch): rejection, then
     Gibbs in theta (gibbs_theta_one); well conditioned for any transit depth. Returns c."""
     n = T.shape[0]
@@ -187,7 +208,9 @@ def _draw_c_theta(T, S, rng):
                     pass
             L[good] = Lg
     todo = np.flatnonzero(good & np.all(np.isfinite(L.reshape(n, -1)), axis=1))
-    for _ in range(60):
+    if compiled:
+        todo = _reject_theta(T, L, todo, rng, 480, th)
+    for _ in range(0 if compiled else 60):
         if todo.size == 0:
             break
         z = rng.standard_normal((todo.size, 8, 3))
@@ -206,7 +229,7 @@ def _draw_c_theta(T, S, rng):
     return np.column_stack([6.0 * th[:, 0] - 2.0 * th[:, 1] - 3.0 * th[:, 2], th[:, 1], th[:, 2]])
 
 
-class _BudgetExceeded(Exception):
+class _BudgetExceeded(BudgetExceeded):
     """Raised by MarginalTransitModel.log_prob_internal when the budget of profile_is is spent."""
 
 
@@ -352,6 +375,9 @@ class _BoundedCoords:
             U[:, self.jb] = beta
         return U
 
+    def inside(self, U, X, lj):
+        return np.isfinite(lj) & np.all(np.isfinite(X), axis=1)
+
     def log_prob(self, U):
         X, lj = self.to_x(U)
         out = self.m.log_prob_internal(X)
@@ -409,15 +435,20 @@ class _StratumCoords:
                 U[:, self.jr], U[:, self.jb] = ln_lam, (np.log(r) - ln_r0) / (math.log(self.r_hi) - ln_r0)
         return U
 
-    def log_prob(self, U):
-        U = np.atleast_2d(np.asarray(U, float))
-        X, lj = self.to_x(U)
+    def inside(self, U, X, lj):
+        """Rows inside the stratum (X, lj = to_x(U))."""
         r, b = X[:, self.jr], X[:, self.jb]
         with np.errstate(all="ignore"):
             bc = b * self.m._conj_factor(U)
             gam = (1.0 - bc) / r
             ok = gam > 1.0 if self.kind == "beta" else (gam > -1.0) & (gam < 1.0)
             ok &= np.isfinite(r) & np.isfinite(b) & (b >= 0.0) & (r > 0.0) & np.isfinite(lj)
+        return ok
+
+    def log_prob(self, U):
+        U = np.atleast_2d(np.asarray(U, float))
+        X, lj = self.to_x(U)
+        ok = self.inside(U, X, lj)
         out = np.full(len(U), -np.inf)
         if ok.any():
             out[ok] = self.m.log_prob_internal(X[ok]) + lj[ok]
@@ -1221,7 +1252,7 @@ class MarginalTransitModel:
                     kern = _gp.theta_moments_batch_par
                     arg = (Pc, E) + arg
                 T[miss], S[miss] = self._gp_threads(kern, arg, nthr)
-            c = _draw_c_theta(T, S, rng)
+            c = _draw_c_theta(T, S, rng, self.__dict__.get("_ld_compiled", False))
         else:
             NE = self._ne_lookup(xi) if xi is not None else np.full((len(X), 9), np.nan)
             T, S = K.theta_moments_ne(NE)
@@ -1230,7 +1261,7 @@ class MarginalTransitModel:
             if len(miss):
                 T[miss], S[miss] = K.theta_moments_batch(np.ascontiguousarray(P[miss]), self.tt, self.k, self.wts,
                                                          self.yw, self.tol, _A_HALF, _series._GTAB)
-            c = _draw_c_theta(T, S, rng)
+            c = _draw_c_theta(T, S, rng, self.__dict__.get("_ld_compiled", False))
         f0 = c @ K.DISK
         b0, b1 = c[:, 0] / c[:, 2], c[:, 1] / c[:, 2]
         u1 = 2.0 * (1.0 - b1)
@@ -1324,6 +1355,7 @@ class MarginalTransitModel:
         d = self.__dict__.copy()
         d.pop("_ws", None)
         d.pop("_gws", None)
+        d.pop("_gnws", None)
         return d
 
     def _nthreads(self):
@@ -1368,8 +1400,14 @@ class MarginalTransitModel:
 
     def profile_is(self, n=4000, rng=None, x0=None, retry=True, flat_proposal=True, last_resort=True,
                    ess_min=0.25, rescue=True, rescue_iters=30, khat_ok=0.5, max_evals=None, max_time=None,
-                   evidence=True, stratify=True, proposal="profile"):
+                   evidence=True, stratify=True, proposal="gn"):
         """Profile importance sampling along b (``_sampling.profile_is``) in internal coordinates.
+
+        ``proposal="gn"`` (default since 0.8.0): the profile by Gauss-Newton fits (``_gn.py``), then a proposal learned from
+        the draws so far, again while the weights do not pass (``_adapt.py``). ``"profile"``: the classic construction of
+        0.7 (conditional fits by BFGS, Student-t conditionals, a second mixture stage), whose draws are unchanged.
+        ``"windows"``: see below. The further attempts described here follow any of them that is not usable; after the
+        learned proposal this is rare.
 
         The walls of the b profile are b = 0 (the likelihood depends on b^2) or the bounds on b,
         just inside them (the bounds are strict). A start with a non-finite log posterior (e.g. on
@@ -1683,8 +1721,8 @@ class MarginalTransitModel:
         return dict(theta=T.to_x(U)[0], logw=logw, w=w)
 
     def _profile_is(self, n, rng, x0, retry, flat_proposal, last_resort, ess_min, rescue, rescue_iters,
-                    khat_ok, budget, stratify, proposal="profile"):
-        from ._sampling import _MC, _cat_labels, mc_error, pmc_refine, profile_is
+                    khat_ok, budget, stratify, proposal="gn"):
+        from ._sampling import _MC, _cat_labels, even_weights, mc_error, pmc_refine, profile_is
         rng = np.random.default_rng() if rng is None else rng
         x0 = self._start_internal() if x0 is None else np.asarray(x0, float)
         x0 = self._valid_start(x0, rng)
@@ -1731,10 +1769,29 @@ class MarginalTransitModel:
                 g = float(self._conj_factor(tmap)[0])
                 return bool(lo_b <= 0.0 and hi_b * g >= 1.0 + self.hi[2] and np.max(bs) * g + tmap[jr_s] > 1.0)
             stop = dict(n=512, when=grazing_grid)
+        # proposal="gn": every profile (first stage, strata, flat, retry) by Gauss-Newton fits where the model supports it
+        gn_targets = []
+
+        def gn_kw(T=None, flat=False, square=True):
+            if proposal != "gn":
+                return {}
+            lim = {} if T is not None else dict(prof_lim=float(1.0 + self.hi[2]) if np.isfinite(self.hi[2]) else None)
+            lim["mc_view"] = self.to_physical if T is None else (lambda U: self.to_physical(T.to_x(U)[0]))
+            if T is None:
+                g_ = float(self._conj_factor(x0)[0])
+                lim["box"] = _BoundedCoords(self, graze=bool("rp" in self.free and self.lo[4] <= 0.0
+                                                             and self.hi[4] * g_ >= 1.0 + self.hi[2]), logit_beta=True)
+            if self._robust_cond:                    # an improper prior needs the wide searches of the scalar fits
+                return {}
+            if not _gn.Target.supports(self):        # the profile by scalar fits, the learned proposal all the same
+                return dict(learn=True, **lim)
+            gn_targets.append(_gn.Target(self, T, flat))
+            return dict(proposal="gn", gn=gn_targets[-1], gn_square=square, **lim)
+        first = dict(proposal=proposal) if proposal != "gn" else gn_kw()
         try:
             skew = self.free.index("a") if (proposal == "windows" and self.t14) else None    # T14: two-piece widths
             res = profile_is(self.log_prob_internal, x0, self._default_scales(x0), prof=jb, robust_cond=self._robust_cond, n=n, rng=rng,
-                             stop_incomplete=stop, proposal=proposal, skew_coord=skew, **walls)
+                             stop_incomplete=stop, skew_coord=skew, **first, **walls)
         except _BudgetExceeded:
             raise RuntimeError(f"profile_is: budget spent ({budget.used} evaluations, max_evals={budget.max_evals}, "
                                f"max_time={budget.max_time} s) before the first proposal was complete") from None
@@ -1742,7 +1799,8 @@ class MarginalTransitModel:
         nev = [res["n_eval"]]
 
         def usable(r):
-            return bool(r["complete"] and r["khat"] < khat_ok and r["ess"] >= ess_min * n)
+            return bool(r["complete"] and r["ess"] >= ess_min * n
+                        and (r["khat"] < khat_ok or (proposal == "gn" and even_weights(np.asarray(r["w"], float)))))
 
         def better(r, best):
             if r["complete"] != best["complete"]:
@@ -1752,6 +1810,11 @@ class MarginalTransitModel:
         tried = [res]
 
         def finish(r):
+            if gn_targets:
+                r["gn"] = dict(n_eval=sum(g.n for g in gn_targets), n_stencil=sum(g.n_stencil for g in gn_targets),
+                               n_fit=sum(g.n_fit for g in gn_targets), n_fallback=sum(g.n_fallback for g in gn_targets))
+            r["first"] = dict(khat=float(res["khat"]), ess=float(res["ess"]), n_draws=len(res["theta"]), n_grid=int(res["n_grid"]),
+                              n_eval=int(nev[0]), n_eval_map=int(res["n_eval_map"]), complete=bool(res["complete"]))
             if usable(r):
                 r = topped(r, _MC["tol"], int(_MC["max_factor"] * n))
             r.update(flags)
@@ -1804,7 +1867,8 @@ class MarginalTransitModel:
                 return r
 
             def side_ok(r):
-                return bool(r["complete"] and r["khat"] < khat_ok and r["ess"] >= ess_min * nk)
+                return bool(r["complete"] and r["ess"] >= ess_min * nk
+                            and (r["khat"] < khat_ok or (proposal == "gn" and even_weights(np.asarray(r["w"], float)))))
 
             # non-grazing side
             T_n = _StratumCoords(self, "beta")
@@ -1821,7 +1885,7 @@ class MarginalTransitModel:
                 s_n = self._default_scales(x_n)
                 s_n[jb] = 0.1
                 r_n = profile_is(T_n.log_prob, T_n.to_u(x_n)[0], s_n, prof=jb, robust_cond=self._robust_cond, n=nk, rng=rng, lo_wall=1e-6, hi_wall=1.0 - 1e-6,
-                                 clip_map=True)
+                                 clip_map=True, **gn_kw(T_n))
                 nev.append(r_n["n_eval"])
                 if np.all(np.isfinite(r_n["theta_map"])):
                     lp_n = max(lp_n, float(T_n.log_prob(r_n["theta_map"])[0] - T_n.to_x(r_n["theta_map"])[1][0]))
@@ -1833,7 +1897,8 @@ class MarginalTransitModel:
             nev.append(k_g)
             s_g = sc.copy()
             s_g[jr], s_g[jb] = 0.1, 0.1
-            r_g = profile_is(T_g.log_prob, u_g, s_g, prof=jb, robust_cond=self._robust_cond, n=nk, rng=rng, lo_wall=1e-6, hi_wall=1.0 - 1e-6, clip_map=True)
+            r_g = profile_is(T_g.log_prob, u_g, s_g, prof=jb, robust_cond=self._robust_cond, n=nk, rng=rng, lo_wall=1e-6, hi_wall=1.0 - 1e-6, clip_map=True,
+                             **gn_kw(T_g, square=False))
             nev.append(r_g["n_eval"])
             lp_g = -np.inf
             if np.all(np.isfinite(r_g["theta_map"])):
@@ -1849,7 +1914,7 @@ class MarginalTransitModel:
                 s_n = self._default_scales(x_n)
                 s_n[jb] = 0.1
                 r_n = profile_is(T_n.log_prob, T_n.to_u(x_n)[0], s_n, prof=jb, robust_cond=self._robust_cond, n=nk, rng=rng, lo_wall=1e-6, hi_wall=1.0 - 1e-6,
-                                 clip_map=True)
+                                 clip_map=True, **gn_kw(T_n))
                 nev.append(r_n["n_eval"])
                 if np.all(np.isfinite(r_n["theta_map"])):
                     lp_n = max(lp_n, float(T_n.log_prob(r_n["theta_map"])[0] - T_n.to_x(r_n["theta_map"])[1][0]))
@@ -1960,7 +2025,7 @@ class MarginalTransitModel:
                 lp, lP = self.log_prob_internal(X, parts=True)
                 return lp - lP
             r = profile_is(lp_flat, x0, self._default_scales(x0), prof=jb, robust_cond=self._robust_cond, n=n, rng=rng,
-                           logp_target=self.log_prob_internal, **walls)
+                           logp_target=self.log_prob_internal, **gn_kw(flat=True), **walls)
             nev.append(r["n_eval"])
             return r
 
@@ -1989,7 +2054,7 @@ class MarginalTransitModel:
                 dx = abs(T.to_x(up[None])[0][0, j] - X0[0, j]) / eps
                 su[j] = min(sx[j] / dx, 2.0) if dx > 0 else sx[j]
             wl = dict(lo_wall=1e-9, hi_wall=1.0 - 1e-9) if graze else walls
-            r = profile_is(T.log_prob, u0, su, prof=jb, robust_cond=self._robust_cond, n=n, rng=rng, **wl)
+            r = profile_is(T.log_prob, u0, su, prof=jb, robust_cond=self._robust_cond, n=n, rng=rng, **gn_kw(T), **wl)
             nev.append(r["n_eval"])
             if np.isfinite(r["khat"]) and np.sum(r["w"] > 0) > 50:
                 # the Laplace steps are unreliable here (posterior against a bound: flat and skewed
@@ -2133,7 +2198,7 @@ class MarginalTransitModel:
 
     def fit(self, method="auto", n=2048, nwalkers=32, max_steps=100_000, ntau=50, seed=None,
             ld="q", progress=False, max_evals=None, max_time=None, stratify=True, qmc=True, mc_reps=None,
-            mc_tol=0.03, mc_max_factor=4.0, min_ess=4000, proposal="profile"):
+            mc_tol=0.03, mc_max_factor=4.0, min_ess=4000, proposal="gn"):
         """Posterior samples in one call.
 
         Importance sampling (method "is", or "auto" with b free) draws ``n`` points per stage, then adds draws from its
@@ -2155,7 +2220,7 @@ class MarginalTransitModel:
         estimates stay consistent; the points are spread more evenly, which lowers the variance of the quantiles about
         5-fold at equal draws on 79 benchmark light curves (Kepler, K2, TESS, CHEOPS). The ESS does not see this gain (the
         weights look as for iid draws), hence the replicate error. ``qmc=False, mc_tol=None, min_ess=None, n=4000``
-        gives the iid sampler of pizzetti <= 0.4.1 (identical output for the same seed).
+        with ``proposal="profile"`` gives the iid sampler of pizzetti <= 0.4.1 (identical output for the same seed).
 
         method="is": profile importance sampling along b (needs "b" in free), with the adaptive
         rescue of ``profile_is`` where the profile is not usable; no fallback to MCMC: a warning if
@@ -2166,14 +2231,25 @@ class MarginalTransitModel:
         "emcee": vectorised emcee until convergence (N > ntau * tau, tau stable to 1 %);
         "auto": "is" if b is free, else "emcee". Returns a ``FitResult``.
 
-        ``proposal="windows"`` (opt-in, new in 0.7.0): the first importance-sampling stage uses Gaussian windows along b
-        (E. Agol's "umbrella-reloaded" idea as a mixture proposal) instead of the profile grid; everything after it is
-        unchanged. On the paper's 100 benchmark light curves (18 seeds) it cost 0.89x the evaluations of the profile
-        (wall time 0.87x) at the same accuracy against the reference posteriors; single light curves range from 0.2x
-        to 1.8x. Default "profile".
+        ``proposal``: how the importance-sampling proposal is built.
+
+        * ``"gn"`` (default since 0.8.0): a cheap profile along b and a proposal that learns from its draws. The maximum
+          and the conditional fits along b use Gauss-Newton steps on the design matrices (``_gn.py``) instead of BFGS on
+          ln p, about 8 evaluations per grid point. After the first draws, a proposal learned from all draws so far takes
+          over (``_adapt.py``: a map with curved and skewed conditionals, components at the largest weights, a Gaussian
+          mixture) and is learned again while the weights do not pass, so the strata and the other fallbacks are rarely
+          needed; ``diagnostics["grazing_mass"]`` then comes from the weights, and ``diagnostics["strata"]`` is empty. A
+          second run after a missed Monte Carlo target is pooled with the first. Models without the fast likelihood
+          (other laws, eclipses, a Gaussian process) use scalar conditional fits with the learned proposal; without a
+          physical limb-darkening prior (``ld_prior="flat"``) the profile of ``"profile"`` is used. On the paper's 100
+          benchmark light curves: 0.51x the evaluations and 0.49x the wall time of ``"profile"`` at the same accuracy.
+        * ``"profile"`` (the default up to 0.7.1): the profile along b by BFGS, Student-t conditionals, a second mixture
+          stage. Same draws for the same seed as in 0.7.1.
+        * ``"windows"`` (new in 0.7.0): Gaussian windows along b (E. Agol's "umbrella-reloaded" idea as a mixture
+          proposal) in place of that grid: 0.89x the evaluations of ``"profile"``, 0.2x to 1.8x on single light curves.
         """
-        if proposal not in ("profile", "windows"):
-            raise ValueError('proposal must be "profile" or "windows"')
+        if proposal not in ("profile", "windows", "gn"):
+            raise ValueError('proposal must be "profile", "windows" or "gn"')
 
         def run(seed_):
             self._ne_cache = [] if (self.fast and not self.has_ldp) else None
@@ -2210,7 +2286,11 @@ class MarginalTransitModel:
         g2 = r2.diagnostics
         ok2 = not mc_bad(r2)
         n_total = int(first["n_eval"] + g2["n_eval"])    # both runs' evaluations, whichever is returned
-        if not ok2 and not g2["mc_err"] < g["mc_err"]:
+        if proposal == "gn" and g.get("is_ok") and g2.get("is_ok"):
+            r2, g2 = self._pool(r, r2, np.random.default_rng(seed2 if not isinstance(seed2, np.random.Generator) else 0))
+            ok2 = not mc_bad(r2)
+            g = g2                                        # nothing better to fall back on
+        if not ok2 and g2 is not g and not g2["mc_err"] < g["mc_err"]:
             r2, g2 = r, g                                 # keep the better of the two
         g2["mc_retry"] = first
         g2["n_eval"] = n_total
@@ -2221,8 +2301,26 @@ class MarginalTransitModel:
                           "method='emcee'", stacklevel=2)
         return r2
 
+    @staticmethod
+    def _pool(r1, r2, rng):
+        """Two independent importance-sampling results of the same posterior as one, each with the share of its effective
+        sample size; the Monte Carlo errors combine as those of independent estimates."""
+        w1, w2 = (r.weights / r.weights.sum() for r in (r1, r2))
+        e1, e2 = 1.0 / np.sum(w1 ** 2), 1.0 / np.sum(w2 ** 2)
+        f1, f2 = e1 / (e1 + e2), e2 / (e1 + e2)
+        S_, w = np.vstack([r1.weighted_samples, r2.weighted_samples]), np.concatenate([f1 * w1, f2 * w2])
+        d1, d = r1.diagnostics, dict(r2.diagnostics)
+        for k in ("mc_err", "mc_err_max"):
+            d[k] = float(math.hypot(f1 * d1[k], f2 * d[k]))
+        d["ess"] = float(d1["ess"] + d["ess"])
+        d["khat"] = float(max(d1["khat"], d["khat"]))
+        d["pooled"] = True
+        j = systematic_resample(w, len(w), rng)
+        r = FitResult(S_[j], r2.labels, weighted=(S_, w), diagnostics=d, orbit=r2._orbit)
+        return r, d
+
     def _fit(self, method, n, nwalkers, max_steps, ntau, seed, ld, progress, max_evals, max_time, stratify, qmc,
-             mc_reps, mc_tol, mc_max_factor, min_ess, proposal="profile"):
+             mc_reps, mc_tol, mc_max_factor, min_ess, proposal="gn"):
         from ._sampling import hessian, reset_walkers, stuck_walkers
         from ._sampling import mc_error, mc_options
         rng = np.random.default_rng(seed)
@@ -2234,6 +2332,7 @@ class MarginalTransitModel:
         import time as _time
         t_fit = _time.perf_counter()
         self.n_eval = 0
+        self._ld_compiled = proposal == "gn"        # (other random numbers: "profile" keeps the draws of 0.7)
         x0 = self._start_internal()
         scale = self._default_scales(x0)
         diag = dict(method=None)
@@ -2253,7 +2352,13 @@ class MarginalTransitModel:
                         stratified=res.get("stratified"), strata=res.get("strata"), strata_note=res.get("strata_note"),
                         grazing_mass=(res["strata"]["grazing"]["mass"] if "grazing" in res.get("strata", {}) else None),
                         rescue=res["rescue"], rescue_iters=len(res.get("pmc") or []) if res["rescue"] else 0,
-                        budget_exceeded=bool(res.get("budget_exceeded")), proposal=proposal)
+                        budget_exceeded=bool(res.get("budget_exceeded")),
+                        proposal=proposal,
+                        gn=res.get("gn"), first=res.get("first"))
+            if proposal == "gn" and diag["grazing_mass"] is None and "rp" in self.free:
+                # the learned proposal samples both sides of the boundary at once: the share from the weights
+                bc = np.abs(res["theta"][:, self.free.index("b")]) * self._conj_factor(res["theta"])
+                diag["grazing_mass"] = float(np.sum(res["w"][bc > 1.0 - res["theta"][:, self.free.index("rp")]]) / np.sum(res["w"]))
             # no fallback to MCMC: the importance draws are returned in any case, with a warning if
             # their diagnostics fail (method="emcee" runs the sampler)
             Xw, w = self.to_physical(res["theta"]), res["w"]

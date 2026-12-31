@@ -92,11 +92,11 @@ def test_mixture_density_normalised(fold):
 
 
 def test_fit_windows_matches_profile():
-    """fit(proposal="windows") on a simulated light curve: the posterior agrees with the default profile's."""
+    """fit(proposal="windows") on a simulated light curve: the posterior agrees with the profile's."""
     from test_marginal import data
     t, y, p = data(sigma=200e-6)
     m = pizzetti.MarginalTransitModel(p, t, y, 200e-6)
-    rp_ = m.fit(seed=3)
+    rp_ = m.fit(seed=3, proposal="profile")
     rw = m.fit(seed=3, proposal="windows")
     assert rp_.diagnostics["proposal"] == "profile" and rw.diagnostics["proposal"] == "windows"
     assert rw.diagnostics["is_ok"] and rw.diagnostics["method"] == "profile-IS"

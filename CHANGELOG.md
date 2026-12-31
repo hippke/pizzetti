@@ -1,5 +1,31 @@
 # Changelog
 
+## 0.8.0
+
+- **New default sampler**: `fit()` and `MarginalTransitModel.profile_is()` now use `proposal="gn"`. On the 100 benchmark
+  light curves of the paper (10 seeds, one core of an AMD EPYC 4565P) it takes 0.49 times the wall time and 0.51 times
+  the likelihood evaluations of 0.7.1 at the same accuracy against the reference posteriors (largest deviation 0.42 sd in
+  both). 94 light curves are faster, and the slowest case is 1.55 times slower (LHS 1140 b, 2 min). Draws for a given seed
+  differ from 0.7.1. `proposal="profile"` gives the old sampler with identical draws.
+  - *A cheaper profile* (`_gn.py`): the maximum and the conditional fits along b use Gauss-Newton steps on the design
+    matrices instead of BFGS on ln p. A stencil of one evaluation per parameter gives a local model of the marginal
+    posterior, cone probability included, whose maximum, moments and integral need no further light curve. Median 340
+    evaluations before the first draw (was 1,740).
+  - *A proposal learned from its draws* (`_adapt.py`): after the first 1024 draws, a triangular map with curved and skewed
+    conditionals is fitted to all weighted draws, with a broad component, components at the largest weights, later a
+    Gaussian mixture, and a component over the whole prior box where the data say little. All draws are weighted against the
+    mixture of all proposals used. It is learned again until the weights pass, at most six times.
+  - The split at the grazing boundary, the bounded retry, the flat-limb-darkening proposal and the rescue remain as
+    fallbacks. They ran in 2 of the 1000 benchmark fits (227 of 1000 with the old sampler). `diagnostics["strata"]` is therefore
+    usually empty; `diagnostics["grazing_mass"]` is now measured from the weights in every fit with rp free.
+  - A run that misses its Monte Carlo target is pooled with its second run instead of being replaced by it.
+  - Fits with a Gaussian process and the other limb-darkening laws keep scalar conditional fits, now followed by the learned
+    proposal.
+- `diagnostics["first"]` (state after the first stage) and `diagnostics["gn"]` (numbers of Gauss-Newton fits) are new.
+- Known limits: where a thin grazing tail sets a 97.5 % quantile (LHS 1140 b), the new sampler spends more draws. A faint
+  ultra-short-period planet with a grazing branch (tutorial 15) needs all fallbacks and up to 3 times the evaluations of 0.7.1. In 1 of
+  3600 fits to simulated transits it missed about a third of the posterior mass without a warning (S/N 700, 56 points).
+
 ## 0.7.1
 
 Fixes from a mathematical audit of the papers, the code and the Lean formalisation (December 2026). Results of
