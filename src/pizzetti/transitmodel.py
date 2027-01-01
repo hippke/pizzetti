@@ -154,7 +154,7 @@ class TransitModel(object):
         if (params.t0 != self.t0 or params.per != self.per or params.a != self.a
                 or params.inc != self.inc or params.ecc != self.ecc or params.w != self.w
                 or params.t_secondary != self.t_secondary):
-            if self.transittype == 2 and params.t_secondary != self.t_secondary:
+            if self.transittype == 2:
                 params.t0 = self.get_t_conjunction(params)
             self.ds = self._rsky(params)
         self._store(params)
